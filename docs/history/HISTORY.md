@@ -10,6 +10,14 @@ Every merge to `main` gets an entry here (AGENTS.md rule 2).
 
 **Summary:** Owner decision after weighing it with a friend who runs his own screen backend: KRNL0 gets no screen code; it offers a read-only Views API and the screen's own backend (Terminus, TRMNL's service, a friend's) draws. Off by default (`viewsApi`). Service keys `k0v_…` (hashed, scoped to views and boards, refused everywhere else) read `today`, `week` and `timer`, built by the KRNL0 app's own views module from the web bundle (`engine/views.mjs`) and checked against the server's version-1 schema before sending (503 `view-broken` otherwise). ETags (304 when nothing changed), `nextChangeAt`, and view-only WebSocket notices after board writes and at time-driven changes. `krnl0 keys` and `krnl0 views`. 15 tests; typecheck and all 99 tests green.
 
+## 2026-12-03 — Release 0.2.11: the website is KRNL0 0.18.0
+
+**Type:** Release
+**PRs/Commits:** follow-krnl0 release PR
+**Files changed:** web-version, package.json, package-lock.json, CHANGELOG.md, docs/releases/v0.2.11.md, docs/history/HISTORY.md
+
+**Summary:** KRNL0 0.18.0 was published; this release pins its web app (checked against KRNL0's SHA-256 when the release is built). Merging tags v0.2.11 and builds the draft; the owner's Publish ships it to updaters.
+
 ## 2026-11-25 — 0.2.10 published
 
 **Type:** Release (published)
