@@ -19,7 +19,10 @@ import { AssetStore } from './store/assets.js'
 import { lastBackupAt, makeBackup, pruneBackups } from './store/backup.js'
 import { TlsManager } from './tls/index.js'
 import { localNames } from './tls/selfsigned.js'
-import { SyncHub } from './sync/hub.js'
+import { SyncHub, type Change } from './sync/hub.js'
+import { ServiceKeyStore } from './views/keys.js'
+import { ViewsLoader, ViewsService } from './views/service.js'
+import { ViewsWatcher } from './views/watch.js'
 import { UpdateChecker, type FetchFn } from './update/check.js'
 import { updateDir } from './update/files.js'
 import { createApp, type AppContext } from './http/app.js'
@@ -116,7 +119,9 @@ export async function startServer(opts: StartOptions): Promise<RunningServer> {
 
   const tls = await TlsManager.create(cfg, paths)
   const hub = new SyncHub(() => ({ timeZone: cfg.timeZone }))
-  const broadcast = hub.broadcast.bind(hub)
+  const serviceKeys = new ServiceKeyStore(paths.serviceKeys)
+  let watcher: ViewsWatcher | null = null
+  const broadcast = (c: Change): void => { hub.broadcast(c); watcher?.onChange(c) }
   const auth = new AuthStore(paths)
   const setup = new SetupCodeKeeper(newSetupCode, (code, expiresAt) => {
     // In the setup's look on a terminal (TermA's box); plain text in logs.
@@ -131,6 +136,8 @@ export async function startServer(opts: StartOptions): Promise<RunningServer> {
   })
   const updates = new UpdateChecker(paths, cfg.updateCheck, opts.fetchFn)
   const docs = new DocStore(paths.docs, broadcast)
+  const views = new ViewsService({ docs, loader: new ViewsLoader(() => cfg.webDir), timeZone: cfg.timeZone })
+  if (cfg.viewsApi) watcher = new ViewsWatcher(hub, serviceKeys, views)
   const swept = docs.sweep()
   if (swept > 0) log.warn('Removed document bodies left by an interrupted write', { files: swept })
   const ctx: AppContext = {
@@ -145,6 +152,9 @@ export async function startServer(opts: StartOptions): Promise<RunningServer> {
     hub,
     updates,
     authLimiter: new WindowLimiter(10, 15 * 60_000),
+    serviceKeys,
+    views,
+    viewLimiter: new WindowLimiter(240, 15 * 60_000),
     updateDir: updateDir(paths.root, opts.env ?? process.env),
     install: () => ({ env: opts.env ?? process.env, inDocker: inDocker(), program: process.argv[1] ?? '', now: Date.now() }),
   }
@@ -212,7 +222,7 @@ export async function startServer(opts: StartOptions): Promise<RunningServer> {
   const lines = [
     '',
     p.on ? `  ${p.badge(' KRNL0 ')} ${p.ink('server')} ${p.dim(VERSION)}` : `  KRNL0 server ${VERSION}`,
-    `  ${p.dim('Website:')} ${onOff(cfg.website)}   ${p.dim('App sync:')} ${onOff(cfg.appSync)}   ${p.dim('Encryption:')} ${p.ink(t.mode)}`,
+    `  ${p.dim('Website:')} ${onOff(cfg.website)}   ${p.dim('App sync:')} ${onOff(cfg.appSync)}   ${p.dim('Views API:')} ${onOff(cfg.viewsApi)}   ${p.dim('Encryption:')} ${p.ink(t.mode)}`,
     ...addressesOf(cfg, port).slice(0, 6).map((a, i) => `  ${i === 0 ? p.dim('Open') : '    '}  ${i === 0 ? p.acid(a) : p.ink(a)}`),
   ]
   if (t.fingerprint) lines.push(`  ${p.dim('Fingerprint')}  ${p.ink(t.fingerprint)}`)
@@ -234,6 +244,7 @@ export async function startServer(opts: StartOptions): Promise<RunningServer> {
       clearInterval(backupTimer)
       tls.stop()
       updates.stop()
+      watcher?.stop()
       hub.close()
       const closed = new Promise<void>((resolve) => server.close(() => resolve()))
       server.closeAllConnections()

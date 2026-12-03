@@ -15,7 +15,7 @@ How the KRNL0 desktop app and the KRNL0 web app talk to a KRNL0 server (Decision
 
 | Method and path | Auth | Body → answer |
 |---|---|---|
-| `GET /api/v1/health` | none | `{ ok, name, version, protocol, website, appSync, needsSetup, timeZone, tls: { mode, fingerprint } }` |
+| `GET /api/v1/health` | none | `{ ok, name, version, protocol, website, appSync, viewsApi, needsSetup, timeZone, tls: { mode, fingerprint } }` |
 | `POST /api/v1/setup` | setup code | `{ code, password }` → 201. 401 `bad-code`, 400 `weak-password`, 409 `claimed` |
 | `POST /api/v1/auth/login` | password | `{ password, code? }` → `{ csrf, session }` + cookie. 401 `bad-login` / `totp-required`, 429 `locked` / `rate-limited` (`Retry-After`) |
 | `POST /api/v1/auth/logout` | session | → `{ ok }` |
@@ -36,6 +36,9 @@ How the KRNL0 desktop app and the KRNL0 web app talk to a KRNL0 server (Decision
 | `PUT /api/v1/assets/:id.:ext` | any | raw bytes → 201 `{ id, ext, size }` (25 MB images, 500 MB media, 100 MB other) |
 | `GET /api/v1/assets/:id` | any | the file; `Range` supported |
 | `DELETE /api/v1/assets/:id` | any | → `{ ok }` |
+| `GET /api/v1/service-keys` | any | `{ keys: [{ id, name, views, boards, createdAt, lastUsedAt }], boards: [{ id, name }] }` (404 `views-off` when the Views API is off) |
+| `POST /api/v1/service-keys` | any | `{ name, views: ["today"\|"week"\|"timer"], boards?: [id] }` → 201 `{ id, name, views, boards, createdAt, lastUsedAt, key }` (the key only here); 400 `bad-board`, 409 `too-many` |
+| `DELETE /api/v1/service-keys/:id` | any | → `{ ok }`; the key's WebSocket closes (4001) |
 | `GET /ca.crt` | none | the server's CA certificate (self-signed mode) |
 
 `X-KRNL0-Connection: <connectionId>` on a write marks the change as yours, so you can ignore its echo.
@@ -67,3 +70,25 @@ Auth as above (the browser sends its cookie and `Origin`; the desktop app sends 
 ```
 
 Send `hello` within 10 seconds. Another protocol number gets `{ type: "error", code: "protocol", message }` and close code 4000 — show the message, it says which side to update. Close 4001 means signed out or revoked: go back to login / pairing. On reconnect, `GET /api/v1/docs` and compare revisions to catch up on what you missed.
+
+## Views API — for other services (Decision S14)
+
+Read-only, ready-to-show views of the owner's board for another service: an e-ink screen's backend, Home Assistant, a script. Off unless the owner turns it on (`krnl0 config set viewsApi on`). Requirements: [views-api.md](../requirements/views-api.md); setup: [guides/views-api.md](../guides/views-api.md).
+
+| Method and path | Auth | Answer |
+|---|---|---|
+| `GET /api/v1/views` | service key | `{ version: 1, views: [...], boards: [{ id, name }] }` |
+| `GET /api/v1/views/<today\|week\|timer>?board=<id>` | service key | the view (below), with `ETag`; `If-None-Match` → 304. 401 `bad-key`, 403 `not-allowed`, 404 `not-found` (also for a board the key may not read), 429 `rate-limited` (`Retry-After`), 503 `views-unavailable` / `view-broken` |
+
+A service key is `Authorization: Bearer k0v_…`. It is refused by every other route, and device tokens and sessions are refused here.
+
+Every view has `version` (1), `view`, `board: { id, name }`, `timeZone`, `generatedAt` and `nextChangeAt`. Moments are ISO 8601 with the offset of the server's time zone; display text sits beside them (`startLabel: "14:00"`, `date.label: "Thu 3 Dec"`). Lists stop at 100 with their full count beside them (`plansCount`). The ETag covers everything but `generatedAt`, so it changes only when what a service would show changes.
+
+- `today`: `date`, `plans` (`id, text, time, flag: overdue|due|null`), `plansDone`, `agenda` and `tomorrow` (`id, title, place, start, end, startLabel, endLabel, kind: event|plan`), `timer` (`status: idle|focus|paused|break|over, observe, label, startedAt, endsAt, endsLabel, leftMin, sessionMin, breakMin, sessionsToday, focusMinToday`), `habits` (`id, name, done, count, countLabel, streak, streakUnit, week[7], weekDue[7]`), `totals`.
+- `week`: `date`, `days[7]` from Monday (`ymd, label, weekday, today, items: [{ title, time }], itemsCount`).
+- `timer`: `date`, `timer`.
+
+The exact shape is `src/views/schema.ts`; the server checks every view against it before sending.
+
+**Live notices.** A service key may open `/api/v1/sync` with `{ "type": "hello", "protocol": 1, "client": "service" }`. It then receives only `{ "type": "change", "kind": "view", "view", "board", "etag" }`, for views it may read, when one really changed: after a board write and at the view's `nextChangeAt`. It never receives document, time-log or asset notices.
+

@@ -5,7 +5,7 @@
 //   <data>/server.lock                 pid of the running server
 //   <data>/tls/                        CA and server certificate with their private keys (0600)
 //   <data>/public/ca.crt               the CA certificate alone (safe to share with a proxy)
-//   <data>/auth/                       owner.json, sessions.json, devices.json
+//   <data>/auth/                       owner.json, sessions.json, devices.json, service-keys.json
 //   <data>/users/owner/docs/           documents (<name>.json + <name>.meta.json)
 //   <data>/users/owner/timelog/<id>/   time log, YYYY-MM.jsonl per board
 //   <data>/users/owner/assets/         images and media
@@ -27,6 +27,8 @@ export interface DataPaths {
   owner: string
   sessions: string
   devices: string
+  /** Views API keys (hashes only, Decision S14). */
+  serviceKeys: string
   user: string
   docs: string
   timelog: string
@@ -53,6 +55,7 @@ export function dataPaths(root: string): DataPaths {
     owner: join(auth, 'owner.json'),
     sessions: join(auth, 'sessions.json'),
     devices: join(auth, 'devices.json'),
+    serviceKeys: join(auth, 'service-keys.json'),
     user,
     docs: join(user, 'docs'),
     timelog: join(user, 'timelog'),

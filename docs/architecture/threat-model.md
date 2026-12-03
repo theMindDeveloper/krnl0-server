@@ -21,6 +21,7 @@
 | A compromised server process (a bug in it) | Ask for an update, read the updater's status | It can't choose what is installed: the updater takes only the newest signed release of this repository at its exact tag, never lower, pulled by digest (F25, NF11, S12); the root helper never opens files in the data folder as root; the Docker updater never mounts `/data` |
 | Someone with the owner's browser session or a device token, not the password | Start an update or switch night updates | Both need the password (and 2FA code) every time, under the login limits (F24) |
 | Someone who takes over the owner's GitHub account | Publish a signed release that updaters accept | Out of the updater's reach by design (it trusts this repository's release workflow). Defences: 2FA on GitHub, protected tags, the owner's Publish click as the gate (drafts are never installed, `:latest` moves only on Publish), night updates off unless turned on, backup and automatic way back |
+| A leaked service key (Views API, S14) | Read the views it was given until it is deleted | Off unless the owner turns it on; the key reads only its named views and boards (titles, times, habits, the timer: never notes, links, assets or other boards); refused by every other route; hashed; deleted at once from the app or `krnl0 keys remove`; 240 requests per 15 minutes |
 | An old client | Overwrite a newer board with an older schema | `schemaVersion` downgrade guard (F9); protocol handshake (F14) |
 
 ## Out of scope

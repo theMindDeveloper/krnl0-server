@@ -6,6 +6,7 @@ One program on your own server (home lab, NAS, Raspberry Pi, VPS). It can do two
 
 - **Website** — KRNL0 in any browser, including a phone.
 - **App sync** — the KRNL0 desktop app on several computers shares one board.
+- **Views API** (off unless turned on) — read-only, ready-to-show data for other services such as an e-ink screen's backend: [views-api.md](views-api.md).
 
 The server has **no terminal, no AI and no board CLI** for the website (owner decision, 2026-11-20). Those stay in the desktop app.
 
@@ -13,7 +14,7 @@ The server has **no terminal, no AI and no board CLI** for the website (owner de
 
 | # | Requirement |
 |---|---|
-| F1 | **Two switches.** `website` and `appSync` are each on or off, at least one on. Set by `krnl0 setup`, `krnl0 config set`, `/data/config.json` or env (`KRNL0_WEBSITE`, `KRNL0_APP_SYNC`). A change applies on restart. With Website off, no web page or browser login is served. With App sync off, no device can pair and device tokens are refused. |
+| F1 | **Two switches** (plus the Views API's own, off by default: [views-api.md](views-api.md) F33). `website` and `appSync` are each on or off, at least one on. Set by `krnl0 setup`, `krnl0 config set`, `/data/config.json` or env (`KRNL0_WEBSITE`, `KRNL0_APP_SYNC`). A change applies on restart. With Website off, no web page or browser login is served. With App sync off, no device can pair and device tokens are refused. |
 | F2 | **First run is claimed with a setup code.** While no owner exists, every start prints a fresh single-use setup code (10 characters, valid 60 minutes) in the log and terminal; a try after it ran out prints a new one. Creating the owner needs that code (browser setup) or a shell on the server (`krnl0 setup` / `krnl0 reset-password`). |
 | F3 | **Password login.** Passwords are 12–256 characters, stored only as Argon2id hashes. Optional TOTP two-factor (RFC 6238) with 10 one-time recovery codes. |
 | F4 | **Rate limits.** Login, setup and pairing allow 10 attempts per IP per 15 minutes. After 5 wrong passwords in a row the account waits 1 minute, doubling to at most 1 hour. A correct login resets it. |
@@ -29,7 +30,7 @@ The server has **no terminal, no AI and no board CLI** for the website (owner de
 | F14 | **Version handshake.** `/api/v1/health` and the WebSocket hello carry the server version and protocol number. A client with another protocol major is refused with a message that says which side to update. |
 | F15 | **Backups.** A backup is made every 24 hours and before the server runs a new version for the first time; the last 14 are kept. `krnl0 backup`, `krnl0 backups`, `krnl0 restore <name>` (server stopped). Assets are hard-linked, so backups cost little space. |
 | F16 | **Update check.** Once a day the server asks GitHub Releases for the newest version (switchable off: `KRNL0_UPDATE_CHECK=off`). `krnl0 status` and the API report it; nothing updates by itself unless the owner turned on F30. |
-| F17 | **Admin CLI** `krnl0`: `start`, `setup`, `status`, `doctor`, `config get/set`, `fingerprint`, `reset-password`, `2fa enable/disable/status`, `devices list/revoke`, `sessions list/revoke`, `backup`, `backups`, `restore`, `export`, `help <topic>`, `version`. |
+| F17 | **Admin CLI** `krnl0`: `start`, `setup`, `status`, `doctor`, `config get/set`, `fingerprint`, `reset-password`, `2fa enable/disable/status`, `devices list/revoke`, `sessions list/revoke`, `backup`, `backups`, `restore`, `export`, `keys list/add/remove`, `views <view>`, `help <topic>`, `version`. |
 | F18 | **Install, two ways.** (a) One Docker image (amd64 + arm64), one `docker run`, or the `compose.yml`. (b) One command (`install.sh`) that installs a self-contained Linux bundle as a locked-down systemd service, after checking its checksum. |
 | F19 | **Time zone.** The server's time zone is set in setup (`TZ`) and reported to clients, so day boundaries never fall back to UTC by accident. |
 | F21 | **The server's own pages** — setup, login, notices — in the KRNL0 look (designs *Setup* and *PhoneLogin*): phone first, a side panel with the cube, the address, the encryption and the fingerprint from 960 px. No scripts at all (CSP `script-src 'self'`); recovery-code and forgot-password help open in place (`<details>`). Their fonts, icon and picture come from the server itself under `/_k0/` (public, allow-listed names only; nothing else is served there). |
@@ -52,7 +53,7 @@ The server has **no terminal, no AI and no board CLI** for the website (owner de
 |---|---|
 | NF1 | No secret is stored in plain text: passwords, session ids, device tokens and recovery codes are hashes. The one exception is the TOTP secret, which must be readable to check codes. Private keys and auth files are mode 0600; the CA certificate alone is copied to `public/` for a proxy to trust. |
 | NF2 | Every write is atomic (temp file + rename); a crash never leaves a half-written file. Writes to one document are serialised. |
-| NF3 | The server never reads board content beyond the top-level `schemaVersion` (Decision S1). |
+| NF3 | The server never reads board content beyond the top-level `schemaVersion` (Decision S1), except to build Views API views with the app's own views module (Decision S14). |
 | NF4 | The container runs as a non-root user with a read-only root file system, no capabilities and `no-new-privileges`; only `/data` is writable, and npm is removed from the image. The systemd unit runs as its own user with `ProtectSystem=strict`, `NoNewPrivileges`, `PrivateTmp`, an empty capability set and a system-call filter. |
 | NF5 | Security headers on every response: CSP without inline scripts, `frame-ancestors 'none'`, `nosniff`, `Referrer-Policy: same-origin` (no-referrer would make browsers send `Origin: null` on our own forms), a restrictive `Permissions-Policy`, COOP/CORP same-origin. HSTS only with a publicly trusted certificate of our own (`files`); the proxy decides in `proxy` mode (Caddy in the `domain` profile sends it); never in `self-signed` mode. |
 | NF6 | Request bodies have limits (JSON 20 MB, assets as F12); WebSocket messages are capped at 64 KB. |

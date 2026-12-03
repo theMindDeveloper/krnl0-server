@@ -10,6 +10,8 @@ Numbered S1, S2… to keep them apart from the app's Decisions in the KRNL0 repo
 
 **Consequences.** Board schema changes need no server release. The web build comes from the KRNL0 repo (`build:web`) and is installed into `webDir`; the server pins nothing in the app. Board migrations run in clients, as today.
 
+*Amended by S14 (2026-12-03):* the server reads boards to build Views API views, but only through the app's own views module from the web bundle; it still writes no board logic of its own.
+
 ## Decision S2 — No terminal, no AI, no board CLI on the server (2026-11-20)
 
 Owner decision. The website is the board, plans, timer, habits and calendar. The terminal and Claude stay in the desktop app, which syncs through the server. This removes the server's largest risk (a shell reachable from a browser), and its native build (node-pty).
@@ -89,3 +91,18 @@ Runtime dependencies are `ws`, `zod` and `@peculiar/x509` (and their asn1 helper
 
 The web app version is the file `web-version` (was the repository variable `KRNL0_WEB_VERSION`), so a pull request can change it with the workflow's own token. `follow-krnl0.yml` (every 6 hours and on demand) opens a release PR when KRNL0 has a newer published release; it runs typecheck and tests itself, because PRs opened by `GITHUB_TOKEN` start no other workflows. Merging a version bump to `main` runs `tag.yml`, which tags it and dispatches `release.yml` on the tag (a dispatch is the one event `GITHUB_TOKEN` may start), so the Sigstore identity is `release.yml@refs/tags/vX.Y.Z`. The build pushes only `:X.Y.Z`; `:latest` moves when the owner presses Publish (`published.yml`). Everything runs on GitHub's free plan for public repositories; scheduled workflows stop after 60 days without activity in the repository, so the KRNL0 release script also starts the follow workflow directly.
 
+
+## Decision S14 — A read-only Views API; the server reads boards through the app's views module (2026-12-03)
+
+**Context.** The owner wants KRNL0 on TRMNL e-ink screens, and a friend runs his own screen backend that shows weather, stocks and more. First plan: the KRNL0 server talks to the screens itself and draws their pictures. Owner decision (2026-12-03), after weighing it with that friend: **separation of concerns.** KRNL0 is a planner, not a screen dashboard. It gets no screen code and no device backend; it offers a good read-only API, and the screen's own backend (Terminus, TRMNL's service, the friend's) fetches from it and draws. People without a screen download nothing for screens. The first plan's work (device protocol, rasteriser) was never committed; it stays as uncommitted files in the `krnl0-server-screens` worktree and is not part of this repository.
+
+**Decision.**
+- **Views, not documents.** A service reads ready-to-show *views* (`today`, `week`, `timer`), never board files, so nobody outside KRNL0 parses the board schema. Requirements: [views-api.md](../requirements/views-api.md).
+- **The server reads boards — through the app's code.** This amends S1. The views are built by the KRNL0 app's own pure module (`src/shared/views/` in KRNL0, shipped in the web bundle as `engine/views.mjs`, exporting `VIEWS_API = 1`), loaded by the server from `webDir` and reloaded when the bundle changes. The server still writes no board logic of its own: a board schema change and the matching views code arrive together in the web bundle, so S1's goal (no drift, no server release for schema changes) holds. The web bundle ships in every image and bundle, whether the website is on or not.
+- **The server owns the promise.** Its own zod schema for views version 1 checks every view before it is sent; a drifted module gives 503 `view-broken` instead of a new shape. Views only gain fields; a breaking change is version 2 next to version 1.
+- **Service keys** (`k0v_…`, hashed, one purpose): accepted by the Views API and its WebSocket notices only, refused everywhere else; device tokens and sessions are refused by the Views API. Scoped to named views and boards. A third switch `viewsApi`, off by default.
+- **No new outgoing connection.** Live updates are WebSocket notices and `nextChangeAt`, not webhooks. Webhooks to owner-typed addresses (often on the home network) would need their own decision and switch (threat model: "new outgoing connections need a decision entry and a switch").
+
+**Not chosen.** (1) The server as the screens' backend (the parked branch): screen code in KRNL0 for everyone, and no way to sit beside weather and stocks in another backend. (2) A separate KRNL0 screens add-on: a second program, key, address and release train, and still a copy of what Terminus already does. (3) Exposing raw board documents to services: every service would parse the board schema and break when it changes. (4) The views logic written again on the server: the drift S1 was written to prevent.
+
+**Runtime dependencies (S10).** None new.
