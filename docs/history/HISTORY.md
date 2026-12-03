@@ -2,6 +2,14 @@
 
 Every merge to `main` gets an entry here (AGENTS.md rule 2).
 
+## 2026-12-04 — Release 0.3.0: Views API, the website is KRNL0 0.19.0
+
+**Type:** Release
+**PRs/Commits:** follow-krnl0 release PR
+**Files changed:** web-version, package.json, package-lock.json, CHANGELOG.md, docs/releases/v0.3.0.md, docs/history/HISTORY.md
+
+**Summary:** KRNL0 0.19.0 was published; this release pins its web app (checked against KRNL0's SHA-256 when the release is built). The Views API (merged in #35) ships here: it needs this website's `engine/views.mjs`, so it is a minor release. Merging tags v0.3.0 and builds the draft; the owner's Publish ships it to updaters.
+
 ## 2026-12-03 — Views API: read-only views for other services
 
 **Type:** Feature
