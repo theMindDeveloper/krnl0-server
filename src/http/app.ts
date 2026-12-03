@@ -23,6 +23,8 @@ import { lastBackupAt } from '../store/backup.js'
 import type { TlsInfo } from '../tls/index.js'
 import type { SyncHub } from '../sync/hub.js'
 import type { UpdateChecker } from '../update/check.js'
+import { BOARD_REF, infoOf, SERVICE_KEY_PREFIX, TooManyKeys, VIEW_NAMES, type ServiceKeyStore } from '../views/keys.js'
+import { ViewProblem, type ViewsService } from '../views/service.js'
 import { requestUpdate, writeAuto } from '../update/files.js'
 import { serverUpdate, type InstallFacts } from '../update/info.js'
 import { PROTOCOL, VERSION } from '../version.js'
@@ -47,6 +49,11 @@ export interface AppContext {
   hub: SyncHub
   updates: UpdateChecker
   authLimiter: WindowLimiter
+  /** Views API keys and views (Decision S14). */
+  serviceKeys: ServiceKeyStore
+  views: ViewsService
+  /** Per service key: 240 requests per 15 minutes (F45). */
+  viewLimiter: WindowLimiter
   /** The folder the server shares with its updater (Decision S12). */
   updateDir: string
   /** How this server was installed (env, Docker, program path): decides how it updates. */
@@ -66,6 +73,11 @@ const pairBody = z.object({ password: passwordField, code: codeField, name: z.st
 const updateBody = z.object({ password: passwordField, code: codeField }).strict()
 const autoBody = z.object({ on: z.boolean(), password: passwordField, code: codeField }).strict()
 const putDocBody = z.object({ baseRev: z.number().int().min(0), body: z.unknown() }).strict()
+const keyBody = z.object({
+  name: z.string().trim().min(1).max(60),
+  views: z.array(z.enum(VIEW_NAMES)).min(1).max(VIEW_NAMES.length),
+  boards: z.array(z.string().regex(BOARD_REF)).max(50).default([]),
+}).strict()
 const appendBody = z.object({ entries: z.array(z.object({ month: z.string().regex(MONTH), entry: z.unknown() }).strict()).max(5000) }).strict()
 
 /** The pages' own fonts and pictures (public: the login page needs them before login). */
@@ -79,6 +91,22 @@ const STATIC_TYPES: Record<string, string> = {
   '.woff': 'font/woff', '.woff2': 'font/woff2', '.ttf': 'font/ttf', '.otf': 'font/otf',
   '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.ogg': 'audio/ogg', '.webmanifest': 'application/manifest+json',
   '.wasm': 'application/wasm', '.txt': 'text/plain; charset=utf-8', '.map': 'application/json',
+}
+
+/** A view problem as the answer a service gets (F37, F44). */
+function viewFailure(err: unknown): unknown {
+  if (!(err instanceof ViewProblem)) return err
+  if (err.code === 'not-allowed') return new HttpError(403, 'not-allowed', err.message)
+  if (err.code === 'not-found') return new HttpError(404, 'not-found', err.message)
+  if (err.code === 'no-module') return new HttpError(503, 'views-unavailable', err.message)
+  return new HttpError(503, 'view-broken', err.message)
+}
+
+/** True when If-None-Match names this ETag (or *). */
+function notModified(req: IncomingMessage, etag: string): boolean {
+  const h = req.headers['if-none-match']
+  if (typeof h !== 'string' || h.length > 2000) return false
+  return h.split(',').some((t) => { const v = t.trim().replace(/^W\//, ''); return v === etag || v === '*' })
 }
 
 function loginFailure(r: LoginResult): HttpError {
@@ -159,6 +187,7 @@ export function createApp(ctx: AppContext): {
       protocol: PROTOCOL,
       website: cfg.website,
       appSync: cfg.appSync,
+      viewsApi: cfg.viewsApi,
       needsSetup: !auth.hasOwner(),
       timeZone: cfg.timeZone,
       time: Date.now(),
@@ -230,6 +259,29 @@ export function createApp(ctx: AppContext): {
       return sendJson(res, 201, { deviceId: device.id, token, protocol: PROTOCOL, version: VERSION, timeZone: cfg.timeZone, fingerprint: ctx.tls().fingerprint })
     }
 
+    // The Views API (F33–F47): a service key only, never a session or a device token.
+    if (head === 'views') {
+      if (!cfg.viewsApi) throw new HttpError(404, 'views-off', 'The Views API is off on this server.')
+      if (method !== 'GET' || seg.length > 2) throw new HttpError(404, 'not-found', 'No such route.')
+      const key = ctx.serviceKeys.find(bearer(req))
+      if (!key) throw new HttpError(401, 'bad-key', 'Send a service key: Authorization: Bearer k0v_…')
+      if (!ctx.viewLimiter.take(key.id)) throw new HttpError(429, 'rate-limited', 'Too many requests with this key. Wait a few minutes.', { retryAfter: 60 })
+      if (!a) return sendJson(res, 200, { version: 1, views: key.views, boards: ctx.views.boardsFor(key) })
+      const board = query.get('board')
+      // A board the key may not read answers like one that does not exist.
+      if (board !== null && !BOARD_REF.test(board)) throw new HttpError(404, 'not-found', 'No such board.')
+      let built
+      try { built = await ctx.views.viewFor(key, a, board) } catch (err) { throw viewFailure(err) }
+      res.setHeader('ETag', built.etag)
+      if (notModified(req, built.etag)) {
+        res.statusCode = 304
+        res.setHeader('Cache-Control', 'no-cache')
+        res.end()
+        return
+      }
+      return sendJsonText(res, 200, built.text)
+    }
+
     // Everything below needs a session or a device token.
     const p = requirePrincipal(req)
     const by = byOf(req)
@@ -289,6 +341,33 @@ export function createApp(ctx: AppContext): {
         log.info('Device revoked', { device: a })
         return sendJson(res, 200, { ok: true })
       }
+    }
+
+    // The owner manages service keys (F48); a service key itself is refused above.
+    if (head === 'service-keys') {
+      if (!cfg.viewsApi) throw new HttpError(404, 'views-off', 'The Views API is off on this server. Turn it on: krnl0 config set viewsApi on')
+      if (!a && method === 'GET') return sendJson(res, 200, { keys: ctx.serviceKeys.list().map(infoOf), boards: ctx.views.boards() })
+      if (!a && method === 'POST') {
+        const body = await readJsonBody(req, keyBody)
+        const known = new Set(ctx.views.boards().map((x) => x.id))
+        const unknown = body.boards.find((id) => !known.has(id))
+        if (unknown !== undefined) throw new HttpError(400, 'bad-board', 'No such board.')
+        try {
+          const { key, record } = ctx.serviceKeys.create(body.name, body.views, body.boards)
+          log.info('Service key made', { key: record.id, name: record.name })
+          return sendJson(res, 201, { ...infoOf(record), key })
+        } catch (err) {
+          if (err instanceof TooManyKeys) throw new HttpError(409, 'too-many', err.message)
+          throw err
+        }
+      }
+      if (a && !b && method === 'DELETE') {
+        if (!ctx.serviceKeys.remove(a)) throw new HttpError(404, 'not-found', 'No such key.')
+        ctx.hub.closeFor('service', a)
+        log.info('Service key deleted', { key: a })
+        return sendJson(res, 200, { ok: true })
+      }
+      throw new HttpError(404, 'not-found', 'No such route.')
     }
 
     if (head === 'sessions') {
@@ -588,6 +667,15 @@ export function createApp(ctx: AppContext): {
     try { path = new URL(req.url ?? '/', 'http://local').pathname } catch { return refuse(400, 'Bad Request') }
     if (path !== '/api/v1/sync') return refuse(404, 'Not Found')
     if (!originOk(req)) return refuse(403, 'Forbidden')
+    // A Views API service: view notices only (F42).
+    const token = bearer(req)
+    if (token?.startsWith(SERVICE_KEY_PREFIX)) {
+      if (!cfg.viewsApi) return refuse(404, 'Not Found')
+      const key = ctx.serviceKeys.find(token)
+      if (!key) return refuse(401, 'Unauthorized')
+      ctx.hub.accept(req, socket, head, { kind: 'service', id: key.id, stillValid: () => cfg.viewsApi && ctx.serviceKeys.stillValid(key.id) })
+      return
+    }
     const p = principalOf(req)
     if (!p) return refuse(401, 'Unauthorized')
     // A browser socket must come from our own page.

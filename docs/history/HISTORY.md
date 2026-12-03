@@ -2,6 +2,14 @@
 
 Every merge to `main` gets an entry here (AGENTS.md rule 2).
 
+## 2026-12-03 — Views API: read-only views for other services
+
+**Type:** Feature
+**PRs/Commits:** branch `feat/read-api` (not merged yet)
+**Files changed:** src/views/ (keys, service, schema, watch), src/http/app.ts, src/sync/hub.ts, src/server.ts, src/config.ts, src/paths.ts, src/cli/ (main, help, doctor), tests/views.test.ts, tests/fixtures/views-web/, docs/architecture/ (decisions S14 and the S1 amendment, protocol, threat model), docs/requirements/ (views-api.md, server.md), docs/guides/views-api.md, AGENTS.md
+
+**Summary:** Owner decision after weighing it with a friend who runs his own screen backend: KRNL0 gets no screen code; it offers a read-only Views API and the screen's own backend (Terminus, TRMNL's service, a friend's) draws. Off by default (`viewsApi`). Service keys `k0v_…` (hashed, scoped to views and boards, refused everywhere else) read `today`, `week` and `timer`, built by the KRNL0 app's own views module from the web bundle (`engine/views.mjs`) and checked against the server's version-1 schema before sending (503 `view-broken` otherwise). ETags (304 when nothing changed), `nextChangeAt`, and view-only WebSocket notices after board writes and at time-driven changes. `krnl0 keys` and `krnl0 views`. 15 tests; typecheck and all 99 tests green.
+
 ## 2026-12-03 — Release 0.2.11: the website is KRNL0 0.18.0
 
 **Type:** Release

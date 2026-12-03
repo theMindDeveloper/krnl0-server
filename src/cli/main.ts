@@ -22,6 +22,9 @@ import { formatChecks, runDoctor } from './doctor.js'
 import { colorOn, formatChecksColored, paint } from './look.js'
 import { runFancySetup } from './setup.js'
 import { helpTopic, TOPIC_NAMES } from './help.js'
+import { DocStore } from '../store/docs.js'
+import { ServiceKeyStore, TooManyKeys, VIEW_NAMES, type ViewName } from '../views/keys.js'
+import { ViewProblem, ViewsLoader, ViewsService } from '../views/service.js'
 
 interface Parsed { args: string[]; flags: Map<string, string | true> }
 
@@ -62,6 +65,7 @@ const onOff = (v: string): boolean => {
 const KEYS: Record<string, { read: (v: string) => unknown; path: string[] }> = {
   website: { read: onOff, path: ['website'] },
   appSync: { read: onOff, path: ['appSync'] },
+  viewsApi: { read: onOff, path: ['viewsApi'] },
   port: { read: (v) => Number(v), path: ['port'] },
   httpPort: { read: (v) => (v === 'off' ? null : Number(v)), path: ['httpPort'] },
   bind: { read: (v) => v, path: ['bind'] },
@@ -249,6 +253,7 @@ async function cmdStatus(paths: DataPaths, p: Parsed): Promise<number> {
     pid,
     website: cfg.website,
     appSync: cfg.appSync,
+    viewsApi: cfg.viewsApi,
     encryption: cfg.tls.mode,
     addresses: addressesOf(cfg, cfg.port),
     fingerprint: fp,
@@ -262,7 +267,7 @@ async function cmdStatus(paths: DataPaths, p: Parsed): Promise<number> {
   }
   if (p.flags.has('json')) { say(JSON.stringify(status, null, 2)); return 0 }
   say(`KRNL0 server ${VERSION} — ${pid !== null ? `running (pid ${pid})` : 'not running'}`)
-  say(`  Website: ${cfg.website ? 'on' : 'off'}   App sync: ${cfg.appSync ? 'on' : 'off'}   Encryption: ${cfg.tls.mode}`)
+  say(`  Website: ${cfg.website ? 'on' : 'off'}   App sync: ${cfg.appSync ? 'on' : 'off'}   Views API: ${cfg.viewsApi ? 'on' : 'off'}   Encryption: ${cfg.tls.mode}`)
   for (const [i, a] of status.addresses.slice(0, 4).entries()) say(`  ${i === 0 ? 'Open' : '    '}  ${a}`)
   if (fp) say(`  Fingerprint  ${fp}`)
   say(`  Owner: ${status.owner ? 'set' : 'not yet (krnl0 setup)'}   2FA: ${status.twoFactor ? 'on' : 'off'}   Devices: ${status.devices}   Browsers: ${status.sessions}`)
@@ -277,7 +282,7 @@ async function cmdConfig(paths: DataPaths, p: Parsed): Promise<number> {
   if (!sub || sub === 'get') {
     const cfg = loadConfig(paths.config)
     const flat: Record<string, unknown> = {
-      website: cfg.website, appSync: cfg.appSync, port: cfg.port, httpPort: cfg.httpPort ?? 'off', bind: cfg.bind,
+      website: cfg.website, appSync: cfg.appSync, viewsApi: cfg.viewsApi, port: cfg.port, httpPort: cfg.httpPort ?? 'off', bind: cfg.bind,
       'tls.mode': cfg.tls.mode, 'tls.certFile': cfg.tls.certFile, 'tls.keyFile': cfg.tls.keyFile,
       hosts: cfg.hosts.join(','), trustProxy: cfg.trustProxy, timeZone: cfg.timeZone, updateCheck: cfg.updateCheck,
       webDir: cfg.webDir, backupsKept: cfg.backupsKept,
@@ -396,6 +401,78 @@ async function cmdSessions(paths: DataPaths, p: Parsed): Promise<number> {
   throw new Error('Usage: krnl0 sessions [list] | revoke <id|--all>')
 }
 
+const viewsOf = (paths: DataPaths): ViewsService => {
+  const cfg = loadConfig(paths.config)
+  return new ViewsService({ docs: new DocStore(paths.docs), loader: new ViewsLoader(() => cfg.webDir), timeZone: cfg.timeZone })
+}
+
+/** krnl0 keys [list] | add <name> | remove <id> (F46): Views API service keys. */
+async function cmdKeys(paths: DataPaths, p: Parsed): Promise<number> {
+  const cfg = loadConfig(paths.config)
+  const keys = new ServiceKeyStore(paths.serviceKeys)
+  const sub = p.args[1] ?? 'list'
+  const off = (): void => { if (!cfg.viewsApi) say('The Views API is off, so keys do not work yet. Turn it on: krnl0 config set viewsApi on') }
+  if (sub === 'list') {
+    const list = keys.list()
+    if (p.flags.has('json')) { say(JSON.stringify(list.map(({ keyHash: _h, ...k }) => k), null, 2)); return 0 }
+    if (list.length === 0) say('No service keys. Make one: krnl0 keys add "Hall screen" --views today')
+    for (const k of list) say(`${k.id}  ${k.name.padEnd(22)} ${k.views.join(',').padEnd(16)} ${k.boards.length ? k.boards.join(',') : 'first board'}  ${k.lastUsedAt ? `used ${ago(k.lastUsedAt)}` : 'never used'}`)
+    off()
+    return 0
+  }
+  if (sub === 'add') {
+    const name = p.args.slice(2).join(' ').trim()
+    if (!name) throw new Error('Usage: krnl0 keys add <name> [--views today,week,timer] [--board <id>,…]')
+    const views = (flagStr(p, 'views') ?? 'today').split(',').map((v) => v.trim()).filter(Boolean)
+    const bad = views.find((v) => !(VIEW_NAMES as readonly string[]).includes(v))
+    if (bad) throw new Error(`Unknown view "${bad}". Views: ${VIEW_NAMES.join(', ')}`)
+    const boards = (flagStr(p, 'board') ?? '').split(',').map((b) => b.trim()).filter(Boolean)
+    const known = new Set(viewsOf(paths).boards().map((b) => b.id))
+    const unknown = boards.find((b) => !known.has(b))
+    if (unknown) throw new Error(`No board "${unknown}". Boards: ${[...known].join(', ') || 'none yet (sync a KRNL0 app first)'}`)
+    try {
+      const { key, record } = keys.create(name, views as ViewName[], boards)
+      say(`Key "${record.name}" (${record.id}) can read: ${record.views.join(', ')}.`)
+      say('')
+      say(`  ${key}`)
+      say('')
+      say('Copy it now: it is not shown again. Send it as the header')
+      say('  Authorization: Bearer <key>')
+      for (const a of addressesOf(cfg, cfg.port).slice(0, 1)) say(`to ${a}/api/v1/views/${record.views[0] ?? 'today'}`)
+      off()
+      return 0
+    } catch (err) {
+      if (err instanceof TooManyKeys) throw new Error(err.message)
+      throw err
+    }
+  }
+  if (sub === 'remove') {
+    const id = p.args[2]
+    if (!id) throw new Error('Usage: krnl0 keys remove <id>   (see: krnl0 keys)')
+    if (!keys.remove(id)) throw new Error(`No key ${id}. See: krnl0 keys`)
+    say(`Key ${id} no longer works.`)
+    return 0
+  }
+  throw new Error('Usage: krnl0 keys [list] | add <name> [--views …] [--board …] | remove <id>')
+}
+
+/** krnl0 views <view> [--board <id>] (F46): a view as a service gets it. */
+async function cmdViews(paths: DataPaths, p: Parsed): Promise<number> {
+  const view = p.args[1]
+  if (!view || !(VIEW_NAMES as readonly string[]).includes(view)) throw new Error(`Usage: krnl0 views <${VIEW_NAMES.join('|')}> [--board <id>]`)
+  const service = viewsOf(paths)
+  const board = flagStr(p, 'board') ?? service.boards()[0]?.id
+  if (!board) throw new Error('No boards yet: sync a KRNL0 app with this server first.')
+  try {
+    const built = await service.build(view as ViewName, board)
+    say(JSON.stringify(JSON.parse(built.text), null, 2))
+    return 0
+  } catch (err) {
+    if (err instanceof ViewProblem) throw new Error(err.message)
+    throw err
+  }
+}
+
 /** krnl0 update [now | auto on|off] (F31): the same as the app's update, on the server. */
 async function cmdUpdate(paths: DataPaths, p: Parsed): Promise<number> {
   const cfg = loadConfig(paths.config)
@@ -471,6 +548,8 @@ export async function main(argv: string[]): Promise<number> {
       case '2fa': return await cmd2fa(paths, p)
       case 'devices': return await cmdDevices(paths, p)
       case 'sessions': return await cmdSessions(paths, p)
+      case 'keys': return await cmdKeys(paths, p)
+      case 'views': return await cmdViews(paths, p)
       case 'backup': {
         const b = makeBackup(paths, 'manual')
         const cfg = loadConfig(paths.config)

@@ -12,6 +12,8 @@ import { lastBackupAt } from '../store/backup.js'
 import { UpdateChecker } from '../update/check.js'
 import { inDocker, runningPid } from '../server.js'
 import { compareVersions } from '../version.js'
+import { ViewsLoader } from '../views/service.js'
+import { ServiceKeyStore } from '../views/keys.js'
 
 export type CheckStatus = 'ok' | 'warn' | 'fail'
 export interface Check { status: CheckStatus; title: string; fix?: string }
@@ -141,6 +143,14 @@ export async function runDoctor(paths: DataPaths): Promise<Check[]> {
   if (cfg.website) {
     const has = cfg.webDir !== null && existsSync(join(cfg.webDir, 'index.html'))
     out.push(has ? { status: 'ok', title: 'KRNL0 web app installed' } : { status: 'warn', title: 'Website is on but the KRNL0 web app is not installed', fix: 'Use the Docker image or the Linux bundle (they include it), or set webDir.' })
+  }
+
+  if (cfg.viewsApi) {
+    const state = await new ViewsLoader(() => cfg.webDir).get()
+    const keys = new ServiceKeyStore(paths.serviceKeys).list().length
+    out.push(state.ok
+      ? { status: 'ok', title: `Views API on, ${keys} key${keys === 1 ? '' : 's'}` }
+      : { status: 'warn', title: `Views API is on but cannot build views: ${state.message}`, fix: 'Update the server (krnl0 help updates); the web bundle carries the views.' })
   }
 
   const upd = new UpdateChecker(paths, cfg.updateCheck).info()

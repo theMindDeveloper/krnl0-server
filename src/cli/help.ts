@@ -25,6 +25,15 @@ Security
   sessions [list]           Logged-in browsers
   sessions revoke <id|--all>
 
+Views API (other apps and screens read your day; off by default)
+  config set viewsApi on    Turn it on (restart to apply)
+  keys [list]               Service keys and what each may read
+  keys add <name> [--views today,week,timer] [--board <id>,…]
+                            Make a read-only key (shown once)
+  keys remove <id>          Delete a key: it stops working at once
+  views <today|week|timer> [--board <id>]
+                            Print a view as a service gets it
+
 Your data
   backup                    Make a backup now
   backups                   List backups
@@ -32,7 +41,7 @@ Your data
   export <folder>           Copy all your data out as plain files
 
 Help
-  help certificates | install | updates | backups | security | docker
+  help certificates | install | updates | backups | security | docker | views
 `
 
 const TOPICS: Record<string, string> = {
@@ -133,6 +142,25 @@ Keep a copy somewhere else too: copy <data>/backups/<name> to another disk.
     docker exec -it krnl0 krnl0 status
     docker exec -it krnl0 krnl0 setup
 - The container runs as a non-root user with a read-only file system.
+`,
+  views: `Views API: let other apps read your day
+
+Other apps and screens (an e-ink screen's backend such as Terminus, Home
+Assistant, a script) can read ready-to-show views of your board: today's
+plans, events, timer and habits (today), the week (week), or only the timer
+(timer). They can never change anything, and never see notes, links, files or
+other boards.
+
+  krnl0 config set viewsApi on     then restart the server
+  krnl0 keys add "Hall screen" --views today
+                                   prints the key once
+  GET https://<server>/api/v1/views/today
+      Authorization: Bearer k0v_…  the view as JSON, with an ETag
+  krnl0 keys remove <id>           the key stops working at once
+
+The other app must trust this server's certificate: use your own domain or
+"files" mode, or add https://<server>/ca.crt to its trusted certificates.
+Step by step, with Terminus: docs/guides/views-api.md
 `,
 }
 

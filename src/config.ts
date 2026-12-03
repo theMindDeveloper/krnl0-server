@@ -15,6 +15,7 @@ const portSchema = z.number().int().min(1).max(65535)
 export const configFileSchema = z.object({
   website: z.boolean().optional(),
   appSync: z.boolean().optional(),
+  viewsApi: z.boolean().optional(),
   port: portSchema.optional(),
   httpPort: portSchema.nullable().optional(),
   bind: z.string().min(1).max(100).optional(),
@@ -36,6 +37,8 @@ export type ConfigFile = z.infer<typeof configFileSchema>
 export interface Config {
   website: boolean
   appSync: boolean
+  /** Read-only views for other services (Decision S14); off by default. */
+  viewsApi: boolean
   port: number
   /** Plain-HTTP port that only redirects to HTTPS; null = off. */
   httpPort: number | null
@@ -94,6 +97,8 @@ export function envOverrides(env: NodeJS.ProcessEnv): ConfigFile {
   if (website !== undefined) out.website = website
   const appSync = onOff(env.KRNL0_APP_SYNC)
   if (appSync !== undefined) out.appSync = appSync
+  const viewsApi = onOff(env.KRNL0_VIEWS_API)
+  if (viewsApi !== undefined) out.viewsApi = viewsApi
   const port = num(env.KRNL0_PORT, 'KRNL0_PORT')
   if (port !== undefined) out.port = port
   if (env.KRNL0_HTTP_PORT !== undefined && env.KRNL0_HTTP_PORT !== '') {
@@ -127,6 +132,7 @@ export function resolveConfig(file: ConfigFile, env: ConfigFile = {}): Config {
   const cfg: Config = {
     website: env.website ?? file.website ?? true,
     appSync: env.appSync ?? file.appSync ?? true,
+    viewsApi: env.viewsApi ?? file.viewsApi ?? false,
     port: env.port ?? file.port ?? 8443,
     httpPort: env.httpPort !== undefined ? env.httpPort : file.httpPort !== undefined ? file.httpPort : null,
     bind: env.bind ?? file.bind ?? (mode === 'proxy' ? '127.0.0.1' : '0.0.0.0'),
