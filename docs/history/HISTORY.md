@@ -2,6 +2,14 @@
 
 Every merge to `main` gets an entry here (AGENTS.md rule 2).
 
+## 2026-12-04 — 0.3.0 published
+
+**Type:** Release (published)
+**PRs/Commits:** #35 (Views API), #36 (release 0.3.0)
+**Files changed:** docs/history/HISTORY.md
+
+**Summary:** Server 0.3.0 published with KRNL0 0.19.0: the Views API ships (off by default) with the website that carries `engine/views.mjs`. `updater verify`: signed by release.yml@refs/tags/v0.3.0, 9 files match; the Linux bundle has `dist/views/` and `web/engine/views.mjs`; the Published run moved `:latest`. Templates for TRMNL screens live in theMindDeveloper/krnl0-trmnl.
+
 ## 2026-12-04 — Release 0.3.0: Views API, the website is KRNL0 0.19.0
 
 **Type:** Release
