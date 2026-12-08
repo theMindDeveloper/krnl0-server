@@ -1,7 +1,7 @@
 // File helpers (NF2): every write is atomic, writes to one key are serialised.
 
 import { randomBytes } from 'node:crypto'
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeSync } from 'node:fs'
 import { dirname } from 'node:path'
 import type { ZodType } from 'zod'
 
@@ -9,18 +9,43 @@ export function ensureDir(dir: string, mode = 0o700): void {
   if (!existsSync(dir)) mkdirSync(dir, { recursive: true, mode })
 }
 
-/** Write to a temp file next to the target, then rename over it. */
+/**
+ * Write to a temp file next to the target, flush it to the disk, then rename
+ * over it and flush the folder (Decision S15). Without the flushes a power cut
+ * can leave a file of the right size full of zeros.
+ */
 export function writeFileAtomic(path: string, data: string | Uint8Array, mode = 0o600): void {
-  ensureDir(dirname(path))
+  const dir = dirname(path)
+  ensureDir(dir)
   const tmp = `${path}.${randomBytes(6).toString('hex')}.tmp`
   try {
-    writeFileSync(tmp, data, { mode })
+    const fd = openSync(tmp, 'w', mode)
+    try {
+      if (typeof data === 'string') writeSync(fd, data, null, 'utf8')
+      else writeSync(fd, data)
+      fsyncSync(fd)
+    } finally {
+      closeSync(fd)
+    }
     renameSync(tmp, path)
   } catch (err) {
     rmSync(tmp, { force: true })
     throw err
   }
+  fsyncDir(dir)
   try { chmodSync(path, mode) } catch { /* not supported on every file system */ }
+}
+
+/** Flush a folder's entries where the OS allows it (not on Windows). */
+export function fsyncDir(dir: string): void {
+  if (process.platform === 'win32') return
+  let fd: number | null = null
+  try {
+    fd = openSync(dir, 'r')
+    fsyncSync(fd)
+  } catch { /* not supported on this file system */ } finally {
+    if (fd !== null) try { closeSync(fd) } catch { /* ignore */ }
+  }
 }
 
 export function writeJsonAtomic(path: string, value: unknown, mode = 0o600): void {

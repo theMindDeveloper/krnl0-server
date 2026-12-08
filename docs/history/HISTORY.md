@@ -2,6 +2,14 @@
 
 Every merge to `main` gets an entry here (AGENTS.md rule 2).
 
+## 2026-12-08 — Data safety: durable writes, history, no silent wipe
+
+**Type:** Bug Fix (architecture)
+**PRs/Commits:** branch `fix/doc-history-wipe-guard`; KRNL0 issue theMindDeveloper/KRNL0#328, PR theMindDeveloper/KRNL0#329
+**Files changed:** src/fsutil.ts, src/store/{docs,timelog,blank}.ts, src/http/app.ts, src/cli/{main,help}.ts, tests/{dataSafety,store}.test.ts, docs/architecture/{decisions (S15), protocol}.md, docs/requirements/data-safety.md
+
+**Summary:** A desktop whose board was zeroed by a power cut uploaded an empty board; the server took it, kept no older version, and the phone showed an empty board. Now writes are flushed before the rename and time log appends are flushed (zeros are skipped, the next line starts fresh); every document keeps its last 50 versions, also after a delete (`GET /docs/:name/history`, `POST /docs/:name/restore` as a new revision, `krnl0 docs`); an empty board over a board with content is refused (409 `wipe`) unless the upload says `X-KRNL0-Intent: empty`; the board list is never deleted (409 `protected`). Typecheck clean; 111 tests green (12 new).
+
 ## 2026-12-04 — 0.3.0 published
 
 **Type:** Release (published)
