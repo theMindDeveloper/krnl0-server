@@ -7,15 +7,23 @@
 // A write is one atomic step (Decision S11): the new body is written under its
 // own revision's name first, then the meta pointer is replaced. A crash between
 // the two leaves the old meta pointing at the old body — never a new body under
-// an old revision. The previous body is removed afterwards.
+// an old revision.
+//
+// History (Decision S15): the last HISTORY_KEEP bodies of each document stay
+// (`<file>.r<rev>.json` with rev <= meta.rev), also after a delete, so one bad
+// upload can be undone: `restore` writes an old body as a new revision.
 //
 // A deleted document keeps its meta as a tombstone, so a client that was
 // offline learns about the delete instead of bringing the document back.
 
-import { existsSync, readFileSync, readdirSync, rmSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { z } from 'zod'
 import { ensureDir, KeyedLock, writeFileAtomic, writeJsonAtomic } from '../fsutil.js'
+import { boardSummary, isBlankBoard } from './blank.js'
+
+/** Bodies kept per document (Decision S15). */
+export const HISTORY_KEEP = 50
 
 export const DOC_NAME = /^[A-Za-z0-9][A-Za-z0-9:._-]{0,127}$/
 export const MAX_DOC_BYTES = 20 * 1024 * 1024
@@ -36,6 +44,23 @@ export type PutResult =
   | { ok: false; reason: 'conflict'; rev: number; body: unknown; deleted: boolean }
   | { ok: false; reason: 'schema'; storedSchemaVersion: number }
   | { ok: false; reason: 'invalid'; message: string }
+  /** Decision S15: an empty board would replace a board with content, and the device did not say it means it. */
+  | { ok: false; reason: 'wipe'; rev: number; body: unknown }
+
+/** How an upload describes itself (the `X-KRNL0-Intent` header). */
+export interface PutOptions { intent?: string | null }
+
+export interface Revision {
+  rev: number
+  updatedAt: string
+  size: number
+  deleted: boolean
+  summary: { nodes: number; items: number } | null
+}
+
+export type RestoreResult =
+  | { ok: true; rev: number }
+  | { ok: false; reason: 'missing' }
 
 export type DeleteResult =
   | { ok: true; rev: number }
@@ -100,7 +125,7 @@ export class DocStore {
     return { rev: meta.rev, body: got ? (JSON.parse(got.text) as unknown) : null, deleted: false }
   }
 
-  put(name: string, baseRev: number, body: unknown, by: string | null = null): Promise<PutResult> {
+  put(name: string, baseRev: number, body: unknown, by: string | null = null, opts: PutOptions = {}): Promise<PutResult> {
     if (!DOC_NAME.test(name)) return Promise.resolve({ ok: false, reason: 'invalid', message: 'Bad document name.' })
     if (typeof body !== 'object' || body === null || Array.isArray(body)) {
       return Promise.resolve({ ok: false, reason: 'invalid', message: 'A document must be a JSON object.' })
@@ -121,12 +146,69 @@ export class DocStore {
       if (stored !== null && (incomingSv === null || incomingSv < stored)) {
         return { ok: false, reason: 'schema', storedSchemaVersion: stored } satisfies PutResult
       }
+      // Decision S15: one device must not empty a board everywhere by accident
+      // (a damaged file read as a new board). Only a device that says so may.
+      if (name.startsWith('board:') && opts.intent !== 'empty' && meta && !meta.deleted && isBlankBoard(body)) {
+        const cur = this.current(name)
+        if (cur.body !== null && !isBlankBoard(cur.body)) return { ok: false, reason: 'wipe', rev: cur.rev, body: cur.body } satisfies PutResult
+      }
       const next = rev + 1
-      writeFileAtomic(this.bodyPath(name, next), text)
-      writeJsonAtomic(this.metaPath(name), { rev: next, schemaVersion: incomingSv, updatedAt: this.now().toISOString(), size: Buffer.byteLength(text) } satisfies DocMeta)
-      this.removeBodiesExcept(name, next)
+      this.writeRevision(name, next, text, incomingSv)
       this.onChange({ kind: 'doc', name, rev: next, deleted: false, by })
       return { ok: true, rev: next } satisfies PutResult
+    })
+  }
+
+  private writeRevision(name: string, next: number, text: string, schemaVersion: number | null): void {
+    writeFileAtomic(this.bodyPath(name, next), text)
+    writeJsonAtomic(this.metaPath(name), { rev: next, schemaVersion, updatedAt: this.now().toISOString(), size: Buffer.byteLength(text) } satisfies DocMeta)
+    this.pruneHistory(name, next)
+  }
+
+  /** Decision S15: the stored revisions of a document, newest first. */
+  history(name: string): Revision[] {
+    if (!DOC_NAME.test(name)) return []
+    const meta = this.meta(name)
+    if (!meta) return []
+    const out: Revision[] = []
+    if (meta.deleted) out.push({ rev: meta.rev, updatedAt: meta.updatedAt, size: 0, deleted: true, summary: null })
+    for (const rev of this.bodyRevs(name).sort((a, b) => b - a)) {
+      if (rev > meta.rev) continue
+      const p = this.bodyPath(name, rev)
+      let size = 0
+      let updatedAt = meta.updatedAt
+      let summary: Revision['summary'] = null
+      try {
+        const st = statSync(p)
+        size = st.size
+        if (rev !== meta.rev || meta.deleted) updatedAt = st.mtime.toISOString()
+        summary = name.startsWith('board:') ? boardSummary(JSON.parse(readFileSync(p, 'utf8'))) : null
+      } catch { continue }
+      out.push({ rev, updatedAt, size, deleted: false, summary })
+    }
+    return out
+  }
+
+  /**
+   * Decision S15: bring revision `rev` back as a new revision (never moves a
+   * document backwards: devices ignore a revision lower than the one they have).
+   */
+  restore(name: string, rev: number, by: string | null = null): Promise<RestoreResult> {
+    if (!DOC_NAME.test(name)) return Promise.resolve({ ok: false, reason: 'missing' })
+    return this.lock.run(name, () => {
+      const meta = this.meta(name)
+      const p = this.bodyPath(name, rev)
+      if (!meta || rev > meta.rev || !existsSync(p)) return { ok: false, reason: 'missing' } satisfies RestoreResult
+      const text = readFileSync(p, 'utf8')
+      let sv: number | null = null
+      try {
+        const v = (JSON.parse(text) as Record<string, unknown>).schemaVersion
+        sv = typeof v === 'number' && Number.isFinite(v) ? v : null
+      } catch { return { ok: false, reason: 'missing' } satisfies RestoreResult }
+      const next = meta.rev + 1
+      this.writeRevision(name, next, text, sv)
+      this.onChange({ kind: 'doc', name, rev: next, deleted: false, by })
+      return { ok: true, rev: next } satisfies RestoreResult
     })
   }
 
@@ -143,27 +225,38 @@ export class DocStore {
       // Tombstone first, then remove the bodies: a crash in between leaves a
       // deleted document with a stray file, never a live one without a body.
       writeJsonAtomic(this.metaPath(name), { rev: next, schemaVersion: meta.schemaVersion, updatedAt: this.now().toISOString(), size: 0, deleted: true } satisfies DocMeta)
-      this.removeBodiesExcept(name, -1)
+      // The bodies stay as history (Decision S15): a deleted board can be restored.
       this.onChange({ kind: 'doc', name, rev: next, deleted: true, by })
       return { ok: true, rev: next } satisfies DeleteResult
     })
   }
 
-  /** Removes every body file of a document except revision `keep` (best effort). */
-  private removeBodiesExcept(name: string, keep: number): void {
+  /** The revisions of a document that have a body file. */
+  private bodyRevs(name: string): number[] {
     const prefix = `${fileOf(name)}.`
     let files: string[] = []
-    try { files = readdirSync(this.dir) } catch { return }
+    try { files = readdirSync(this.dir) } catch { return [] }
+    const revs: number[] = []
     for (const f of files) {
-      if (!f.startsWith(prefix) || f.endsWith('.meta.json') || f.endsWith('.tmp')) continue
-      const rest = f.slice(prefix.length)
-      const m = /^r(\d+)\.json$/.exec(rest)
-      const isLegacy = rest === 'json'
-      if ((m && Number(m[1]) !== keep) || isLegacy) rmSync(join(this.dir, f), { force: true })
+      if (!f.startsWith(prefix)) continue
+      const m = /^r(\d+)\.json$/.exec(f.slice(prefix.length))
+      if (m) revs.push(Number(m[1]))
     }
+    return revs
   }
 
-  /** On start: remove bodies written by a crash before their meta flipped. */
+  /** Keeps the newest HISTORY_KEEP bodies up to `current` (best effort); drops the pre-revision body. */
+  private pruneHistory(name: string, current: number): void {
+    const old = this.bodyRevs(name).filter((r) => r <= current).sort((a, b) => b - a).slice(HISTORY_KEEP)
+    for (const r of old) rmSync(this.bodyPath(name, r), { force: true })
+    rmSync(this.legacyBodyPath(name), { force: true })
+  }
+
+  /**
+   * On start: remove bodies written by a crash before their meta flipped
+   * (a revision newer than the meta, or of a document with no meta). Older
+   * bodies are history and stay (Decision S15).
+   */
   sweep(): number {
     let removed = 0
     let files: string[] = []
@@ -172,8 +265,9 @@ export class DocStore {
       const m = /^(.+)\.r(\d+)\.json$/.exec(f)
       if (!m) continue
       const name = nameOf(m[1] ?? '')
-      const meta = DOC_NAME.test(name) ? this.meta(name) : null
-      if (!meta || meta.deleted || meta.rev !== Number(m[2])) {
+      let meta: DocMeta | null = null
+      try { meta = DOC_NAME.test(name) ? this.meta(name) : null } catch { continue } // a damaged meta: keep everything
+      if (!meta || Number(m[2]) > meta.rev) {
         rmSync(join(this.dir, f), { force: true })
         removed++
       }

@@ -26,8 +26,10 @@ How the KRNL0 desktop app and the KRNL0 web app talk to a KRNL0 server (Decision
 | `GET /api/v1/server` | any | health + `update`, `tls.notAfter`, `tls.names`, `lastBackupAt` |
 | `GET /api/v1/docs` | any | `{ docs: [{ name, rev, schemaVersion, updatedAt, size, deleted? }] }` |
 | `GET /api/v1/docs/:name` | any | `{ name, rev, schemaVersion, updatedAt, body }`; 404 `not-found` / `deleted` with `rev` |
-| `PUT /api/v1/docs/:name` | any | `{ baseRev, body }` → `{ rev }`. 409 `conflict` `{ rev, body, deleted }`; 409 `schema` `{ storedSchemaVersion }` |
-| `DELETE /api/v1/docs/:name?baseRev=N` | any | → `{ rev }` (a tombstone); 409 `conflict` |
+| `PUT /api/v1/docs/:name` | any | `{ baseRev, body }` → `{ rev }`. 409 `conflict` `{ rev, body, deleted }`; 409 `schema` `{ storedSchemaVersion }`; 409 `wipe` `{ rev, body }` when an empty board (only mother windows, nothing in them) would replace a board with content and the request has no `X-KRNL0-Intent: empty` (S15) |
+| `DELETE /api/v1/docs/:name?baseRev=N` | any | → `{ rev }` (a tombstone; earlier versions stay as history); 409 `conflict`; 409 `protected` for `boards` (S15) |
+| `GET /api/v1/docs/:name/history` | any | `{ name, revisions: [{ rev, updatedAt, size, deleted, summary: { nodes, items } \| null }] }`, newest first, the last 50 (S15) |
+| `POST /api/v1/docs/:name/restore` | any | `{ rev }` → `{ rev }`: that version's body as a **new** revision (every device receives it); 404 `not-found` (S15) |
 | `GET /api/v1/timelog` | any | `{ boards: [{ id, months }] }` |
 | `POST /api/v1/timelog/:boardId` | any | `{ entries: [{ month: "YYYY-MM", entry }] }` → `{ written, skipped }` (an `entry.id` already stored is skipped) |
 | `GET /api/v1/timelog/:boardId?from=YYYY-MM&to=YYYY-MM` | any | `{ months: { "YYYY-MM": [entry, …] } }` (at most 60 months) |
@@ -42,6 +44,8 @@ How the KRNL0 desktop app and the KRNL0 web app talk to a KRNL0 server (Decision
 | `GET /ca.crt` | none | the server's CA certificate (self-signed mode) |
 
 `X-KRNL0-Connection: <connectionId>` on a write marks the change as yours, so you can ignore its echo.
+
+`X-KRNL0-Intent: empty` on a document `PUT` says the device emptied the board on purpose (a reset, or every item removed by hand). Without it an empty board never replaces a board with content (S15): a damaged file on one device must not empty every device.
 
 ## Document names (what the app stores)
 

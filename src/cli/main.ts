@@ -381,6 +381,42 @@ async function cmdDevices(paths: DataPaths, p: Parsed): Promise<number> {
   throw new Error('Usage: krnl0 devices [list] | revoke <id|--all>')
 }
 
+/** Decision S15: documents and their history. Restore runs with the server stopped (the app's `krnl sync restore` works while it runs). */
+async function cmdDocs(paths: DataPaths, p: Parsed): Promise<number> {
+  const docs = new DocStore(paths.docs)
+  const sub = p.args[1] ?? 'list'
+  if (sub === 'list') {
+    const list = docs.list()
+    if (list.length === 0) { say('No documents yet.'); return 0 }
+    for (const d of list) say(`${d.name.padEnd(32)} version ${String(d.rev).padStart(5)}  ${d.deleted ? 'deleted' : `${Math.round(d.size / 1024)} KB`}  ${d.updatedAt}`)
+    return 0
+  }
+  if (sub === 'history') {
+    const name = p.args[2]
+    if (!name) throw new Error('Usage: krnl0 docs history <doc>   (see: krnl0 docs)')
+    const list = docs.history(name)
+    if (list.length === 0) { say(`No versions of ${name}.`); return 0 }
+    for (const r of list) {
+      const what = r.deleted ? 'deleted' : r.summary ? `${r.summary.nodes} windows, ${r.summary.items} items` : `${Math.round(r.size / 1024)} KB`
+      say(`${String(r.rev).padStart(5)}  ${r.updatedAt}  ${what}`)
+    }
+    say(`Bring one back: krnl0 docs restore ${name} <version>`)
+    return 0
+  }
+  if (sub === 'restore') {
+    const name = p.args[2]
+    const rev = Number(p.args[3])
+    if (!name || !Number.isInteger(rev) || rev < 1) throw new Error('Usage: krnl0 docs restore <doc> <version>   (see: krnl0 docs history <doc>)')
+    const pid = runningPid(paths)
+    if (pid !== null) throw new Error(`The server is running (pid ${pid}): restore from the KRNL0 app instead (krnl sync restore ${rev}), or stop the server first.`)
+    const r = await docs.restore(name, rev)
+    if (!r.ok) throw new Error(`Version ${rev} of ${name} is not on this server. See: krnl0 docs history ${name}`)
+    say(`Version ${rev} of ${name} is back as version ${r.rev}. Every device receives it when the server runs.`)
+    return 0
+  }
+  throw new Error('Usage: krnl0 docs [list] | history <doc> | restore <doc> <version>')
+}
+
 async function cmdSessions(paths: DataPaths, p: Parsed): Promise<number> {
   const auth = new AuthStore(paths)
   const sub = p.args[1] ?? 'list'
@@ -548,6 +584,7 @@ export async function main(argv: string[]): Promise<number> {
       case '2fa': return await cmd2fa(paths, p)
       case 'devices': return await cmdDevices(paths, p)
       case 'sessions': return await cmdSessions(paths, p)
+      case 'docs': return await cmdDocs(paths, p)
       case 'keys': return await cmdKeys(paths, p)
       case 'views': return await cmdViews(paths, p)
       case 'backup': {
