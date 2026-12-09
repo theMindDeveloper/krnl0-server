@@ -1,6 +1,11 @@
 # Changelog
 
-## 0.3.1 — 2026-12-09
+## 0.3.2 — 2026-12-09
+
+- The website is KRNL0 0.20.0.
+- minimatch updated for a low-severity advisory (GHSA-3924-r96c-gp9w); the release check stopped 0.3.1, which was tagged but never released.
+
+## 0.3.1 — 2026-12-09 (not released)
 
 - The website is KRNL0 0.20.0.
 
