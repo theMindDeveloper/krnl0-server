@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.1 — 2026-12-09
+
+- The website is KRNL0 0.20.0.
+
 ## 0.3.0 — 2026-12-04
 
 - **Views API** (Decision S14, off by default: `krnl0 config set viewsApi on`): other apps and e-ink screens read ready-to-show views of your day (`today`, `week`, `timer`) with read-only service keys (`k0v_…`, stored as a hash, shown once, at most 20). ETag/304, `nextChangeAt`, WebSocket view notices, 240 requests per key per 15 minutes. Keys from the KRNL0 app (Settings › Connected services), `krnl0 keys`, or `krnl service-key`. Guide: docs/guides/views-api.md.
