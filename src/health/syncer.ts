@@ -30,6 +30,8 @@ export interface HealthEngine {
     refreshToken: string; scopes: readonly string[]; now: number; timeZone: string; sleep?: (ms: number) => Promise<void>
   }): Promise<EngineResult>
   mergeDataDoc(name: string, a: unknown, b: unknown): unknown
+  /** A forget that arrived after the sync read Google wins (absent in older engines). */
+  beforeWrite?(name: string, body: unknown, readDoc: (name: string) => unknown): unknown
 }
 
 type EngineState = { ok: true; mod: HealthEngine; mtime: number } | { ok: false; message: string }
@@ -106,7 +108,8 @@ export function googleOnly(f: typeof fetch): typeof fetch {
   return ((input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
     const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url)
     if (url.protocol !== 'https:' || !GOOGLE_HOSTS.has(url.hostname)) return Promise.reject(new Error(`The health engine may only reach Google (asked for ${url.hostname}).`))
-    return f(input, init)
+    // a redirect would leave Google's hosts unchecked: refused
+    return f(input, { ...init, redirect: 'error' })
   }) as typeof fetch
 }
 
@@ -218,7 +221,7 @@ export class HealthSyncer {
     let result: EngineResult
     try {
       result = await engine.mod.serverSync({
-        readDoc: (name) => { const t = this.deps.docs.getText(name); try { return t ? JSON.parse(t.text) as unknown : null } catch { return null } },
+        readDoc: (name) => this.readDoc(name),
         state: run.engineState ?? null,
         fetch: googleOnly(this.deps.fetch ?? fetch),
         client: { id: signin.clientId, secret: signin.clientSecret },
@@ -244,9 +247,16 @@ export class HealthSyncer {
     return this.status()
   }
 
+  private readDoc(name: string): unknown {
+    const t = this.deps.docs.getText(name)
+    try { return t ? JSON.parse(t.text) as unknown : null } catch { return null }
+  }
+
   /** Writes one document, merged with what a computer wrote meanwhile (no history: S16). */
-  private async write(engine: HealthEngine, name: string, body: unknown): Promise<boolean> {
+  private async write(engine: HealthEngine, name: string, bodyIn: unknown): Promise<boolean> {
     for (let round = 0; round < 6; round++) {
+      const body = engine.beforeWrite ? engine.beforeWrite(name, bodyIn, (n) => this.readDoc(n)) : bodyIn
+      if (typeof body !== 'object' || body === null) return false
       const meta = this.deps.docs.meta(name)
       const t = meta && !meta.deleted ? this.deps.docs.getText(name) : null
       let cur: unknown = null

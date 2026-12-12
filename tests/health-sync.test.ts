@@ -134,8 +134,11 @@ describe('health sync (S17)', () => {
 })
 
 describe('googleOnly (S17)', () => {
-  it('reaches only Google over https', async () => {
-    const f = googleOnly((async () => new Response('{}')) as typeof fetch)
+  it('reaches only Google over https, and follows no redirect', async () => {
+    let redirect: RequestRedirect | undefined
+    const f = googleOnly((async (_u: unknown, init?: RequestInit) => { redirect = init?.redirect; return new Response('{}') }) as typeof fetch)
+    await f('https://health.googleapis.com/v4/x')
+    expect(redirect).toBe('error')
     await expect(f('https://oauth2.googleapis.com/token')).resolves.toBeTruthy()
     await expect(f('https://health.googleapis.com/v4/users/me')).resolves.toBeTruthy()
     await expect(f('https://evil.example/steal')).rejects.toThrow(/only reach Google/)
