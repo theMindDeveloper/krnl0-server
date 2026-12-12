@@ -135,7 +135,7 @@ describe('health sync (S17)', () => {
 
 describe('googleOnly (S17)', () => {
   it('reaches only Google over https, and follows no redirect', async () => {
-    let redirect: RequestRedirect | undefined
+    let redirect: string | undefined
     const f = googleOnly((async (_u: unknown, init?: RequestInit) => { redirect = init?.redirect; return new Response('{}') }) as typeof fetch)
     await f('https://health.googleapis.com/v4/x')
     expect(redirect).toBe('error')
