@@ -26,6 +26,14 @@ import { boardSummary, isBlankBoard } from './blank.js'
 export const HISTORY_KEEP = 50
 
 export const DOC_NAME = /^[A-Za-z0-9][A-Za-z0-9:._-]{0,127}$/
+
+/**
+ * Decision S16: data documents (the owner's health and the coach's log). The
+ * app merges them itself; only clients that say so at hello hear about them,
+ * and only a purge deletes them (an older app would read a missing file as a
+ * delete). The server still reads nothing inside them.
+ */
+export const isDataDoc = (name: string): boolean => name.startsWith('health:') || name.startsWith('coach:')
 export const MAX_DOC_BYTES = 20 * 1024 * 1024
 
 const metaSchema = z.object({
@@ -48,7 +56,9 @@ export type PutResult =
   | { ok: false; reason: 'wipe'; rev: number; body: unknown }
 
 /** How an upload describes itself (the `X-KRNL0-Intent` header). */
-export interface PutOptions { intent?: string | null }
+export interface PutOptions { intent?: string | null   /** Decision S16: bodies to keep, the current one included (`X-KRNL0-History: latest` = 1). Default HISTORY_KEEP. */
+  historyKeep?: number
+}
 
 export interface Revision {
   rev: number
@@ -153,16 +163,16 @@ export class DocStore {
         if (cur.body !== null && !isBlankBoard(cur.body)) return { ok: false, reason: 'wipe', rev: cur.rev, body: cur.body } satisfies PutResult
       }
       const next = rev + 1
-      this.writeRevision(name, next, text, incomingSv)
+      this.writeRevision(name, next, text, incomingSv, Math.max(1, Math.min(HISTORY_KEEP, opts.historyKeep ?? HISTORY_KEEP)))
       this.onChange({ kind: 'doc', name, rev: next, deleted: false, by })
       return { ok: true, rev: next } satisfies PutResult
     })
   }
 
-  private writeRevision(name: string, next: number, text: string, schemaVersion: number | null): void {
+  private writeRevision(name: string, next: number, text: string, schemaVersion: number | null, keep = HISTORY_KEEP): void {
     writeFileAtomic(this.bodyPath(name, next), text)
     writeJsonAtomic(this.metaPath(name), { rev: next, schemaVersion, updatedAt: this.now().toISOString(), size: Buffer.byteLength(text) } satisfies DocMeta)
-    this.pruneHistory(name, next)
+    this.pruneHistory(name, next, keep)
   }
 
   /** Decision S15: the stored revisions of a document, newest first. */
@@ -231,6 +241,23 @@ export class DocStore {
     })
   }
 
+  /**
+   * Decision S16: the owner's forget. Removes every body of a deleted
+   * document (its history too); the tombstone meta stays so devices learn of
+   * the delete. Returns how many bodies went. A live document is left alone.
+   */
+  purge(name: string): Promise<number> {
+    if (!DOC_NAME.test(name)) return Promise.resolve(0)
+    return this.lock.run(name, () => {
+      const meta = this.meta(name)
+      if (meta && !meta.deleted) return 0
+      let n = 0
+      for (const r of this.bodyRevs(name)) { rmSync(this.bodyPath(name, r), { force: true }); n++ }
+      rmSync(this.legacyBodyPath(name), { force: true })
+      return n
+    })
+  }
+
   /** The revisions of a document that have a body file. */
   private bodyRevs(name: string): number[] {
     const prefix = `${fileOf(name)}.`
@@ -246,8 +273,8 @@ export class DocStore {
   }
 
   /** Keeps the newest HISTORY_KEEP bodies up to `current` (best effort); drops the pre-revision body. */
-  private pruneHistory(name: string, current: number): void {
-    const old = this.bodyRevs(name).filter((r) => r <= current).sort((a, b) => b - a).slice(HISTORY_KEEP)
+  private pruneHistory(name: string, current: number, keep = HISTORY_KEEP): void {
+    const old = this.bodyRevs(name).filter((r) => r <= current).sort((a, b) => b - a).slice(keep)
     for (const r of old) rmSync(this.bodyPath(name, r), { force: true })
     rmSync(this.legacyBodyPath(name), { force: true })
   }

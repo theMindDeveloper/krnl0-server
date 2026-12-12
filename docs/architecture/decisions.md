@@ -121,3 +121,35 @@ The web app version is the file `web-version` (was the repository variable `KRNL
 **Not chosen.** (1) Refusing any upload that removes "a lot": a real clean-up would be refused; only the empty board is unambiguous. (2) Restoring a whole backup for a single board: it moves every document backwards and devices ignore lower revisions. (3) Unlimited history: 50 versions is days of normal use at a few MB per board; daily backups cover longer.
 
 **Consequences.** Backups grow by the history (about 50 × board size per board). Runtime dependencies (S10): none new.
+
+## Decision S16 — Health data is plain documents; the owner's forget reaches the backups (2026-12-12)
+
+**Context.** KRNL0 (Decision 77 there) now syncs the owner's health data (heart rate per minute, nights, the watch's status) and the study coach's log through this server, so every computer and the website share them. The owner runs the server at home for privacy; the data must stay as private here as on the computer, and a "forget" must not leave copies behind.
+
+**Decision.**
+1. **No new store.** The app writes health as ordinary documents (`health:day:YYYY-MM-DD`, `health:daily`, `health:status`, `health:forgotten`, `coach:<boardId>:log:YYYY-MM`). The server reads none of them (S1 holds); revisions, change notices, auth, backups and the refusal of service keys (S14) apply as to boards. The app merges them (minute by minute, event by id).
+2. **Purge.** `DELETE /api/v1/docs/:name?baseRev=N&purge=1` deletes the document and also removes its earlier versions (S15's history) and its bodies in every backup, leaving a tombstone meta there (a restored backup then knows it was deleted). Purge is the one exception to S15's "deleted bodies stay as history": it is the owner's request to forget. With `purge=1` on a document that is already deleted, the history and backups are purged and the answer is still 404. `krnl0 purge <document>` and `krnl0 purge <prefix>*` do the same from the server (rule 8).
+3. **No history for merged data.** S15 keeps 50 bodies of every document; a day of minutes written every minute of a session would keep 50 copies of 40 KB, hundreds of MB a year. An upload with `X-KRNL0-History: latest` keeps only its own body. The app sends it on health and coach documents, which it merges by content and never restores. Boards keep their history.
+4. **Older apps are kept out.** An app before this feature syncs only boards, but its live channel acts on any change notice, and it reads a document it cannot store as deleted here, then deletes it on the server. So: data documents (`health:` and `coach:` names, `isDataDoc`) are announced only to connections whose hello says `features: ["data"]`, and a delete of one without `purge=1` is refused with 409 `protected` (an older app maps that to "refused" and stops). The other way round, the server lists `features: ["data"]` in `/api/v1/health` and its hello: a newer app syncs health only with a server that does, so an older server never holds health data it would hand to older apps. The server still reads nothing inside them.
+5. **Part 2, later.** The server syncing Google Health by itself (a new outgoing connection) needs its own decision and a switch, off by default, before any code.
+
+**Consequences.** An old server ignores `purge=1` (the document is still deleted; its backups expire after `backupsKept` days); the app says so in its sync status. `GET /api/v1/docs` lists about 370 more documents a year; each is a short meta line.
+
+**Runtime dependencies (S10).** None new.
+
+## Decision S17 — The server syncs Google Health for the owner, behind a switch (2026-12-12)
+
+**Context.** With S16 the server keeps the owner's health data, but only a computer that is on fetches it from Google. The owner wants the data fresh with every computer off (phone and website included), from their own server (KRNL0 Decision 77, phase C). That is a new outgoing connection, and the server would hold a Google sign-in.
+
+**Decision.**
+1. **A switch, off by default.** `healthSync` (`krnl0 config set healthSync on`, `KRNL0_HEALTH_SYNC`). Off: every health-sync route answers 404 and nothing reaches Google. The server says `features: ["data", "healthSync"]` only when it is on.
+2. **The app's code does the syncing.** As S14 does for views: the KRNL0 web bundle ships `engine/health.mjs` (the app's own pure sync core, `HEALTH_ENGINE = 1`); the server loads it from `webDir` and gives it a fetch that reaches only `oauth2.googleapis.com` and `health.googleapis.com`, a clock, the owner's time zone and a store over its own documents. No Google parsing is written here (S1, S14's "not chosen 4"). A missing or other-version module turns the syncer off and says so.
+3. **The sign-in is handed over by the owner, write only.** The desktop app sends it on the owner's click (`PUT /api/v1/health-sync/signin`: mode, client id and secret, refresh token, scopes). It is sealed (AES-256-GCM) in `<data>/state/health-signin.json` with a key in `<data>/state/health.key` (0600); `state/` is in no backup and no `krnl0 export`. It is never returned, never logged. The key sits next to it: the seal protects copies of the file, not a disk someone else reads. `DELETE` (the app's disconnect, `krnl0 health signout`) removes it; Google's `invalid_grant` removes it too and the status says "needs sign-in".
+4. **When.** Every 15 minutes; every 5 while a computer says a session runs (`POST …/hint`, which lapses by itself after 3 hours); on `POST …/run`. Writes go through the document store with the app's merge on a conflict, so a computer syncing at the same time is harmless.
+5. **Forget.** The syncer reads nothing from before the owner's last forget (`health:forgotten`).
+
+**Routes** (device or session; Origin/CSRF for the browser; zod and size limits; service keys refused): `GET /api/v1/health-sync` (on, signed in, account, last run, its result, next run, session until), `PUT|DELETE /api/v1/health-sync/signin`, `POST /api/v1/health-sync/run`, `POST /api/v1/health-sync/hint`. CLI: `krnl0 health status|run|signout`.
+
+**Amends.** AGENTS rule 7 (a third-party connection, behind this switch) and the threat model ("new outgoing connections need a decision entry and a switch": this is it).
+
+**Runtime dependencies (S10).** None new (Node's crypto and fetch).

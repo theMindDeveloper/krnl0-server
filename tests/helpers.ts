@@ -21,7 +21,7 @@ export interface TestServer extends RunningServer {
   stop: () => Promise<void>
 }
 
-export async function startTestServer(env: Record<string, string> = {}, existingDir?: string): Promise<TestServer> {
+export async function startTestServer(env: Record<string, string> = {}, existingDir?: string, extra: { healthFetch?: typeof fetch } = {}): Promise<TestServer> {
   const dir = existingDir ?? tempDir()
   const server = await startServer({
     dataDir: dir,
@@ -29,6 +29,7 @@ export async function startTestServer(env: Record<string, string> = {}, existing
     port: 0,
     httpPort: null,
     bind: '127.0.0.1',
+    ...(extra.healthFetch ? { healthFetch: extra.healthFetch, healthSleep: async () => {} } : {}),
   })
   const ca = readFileSync(join(dir, 'tls', 'ca.crt'))
   const origin = `https://localhost:${server.port}`

@@ -34,6 +34,11 @@ Views API (other apps and screens read your day; off by default)
   views <today|week|timer> [--board <id>]
                             Print a view as a service gets it
 
+Health sync (the server reads Google Health for you; off by default)
+  config set healthSync on  Turn it on (restart to apply); the KRNL0 app hands its sign-in over
+  health [status|run|signout]
+                            What it did last; sync now (server stopped); forget the sign-in
+
 Your data
   backup                    Make a backup now
   backups                   List backups
@@ -43,6 +48,7 @@ Your data
   docs restore <doc> <rev>  Bring one version back as the newest (stop the
                             server first; or from the app: krnl sync restore)
   export <folder>           Copy all your data out as plain files
+  purge <document>|<prefix>*  Delete documents here and in every backup
 
 Help
   help certificates | install | updates | backups | security | docker | views
@@ -121,6 +127,8 @@ time. The last 14 are kept (krnl0 config set backupsKept <n>). They live in
   krnl0 restore <name>    stop the server first; your current data is backed up
                           as "before-restore" before anything is replaced
   krnl0 export <folder>   plain copies of every board, time log and file
+  krnl0 purge health:*    delete documents (here: all health data) here and in
+                          every backup; the apps remove their copies when they sync
 
 Keep a copy somewhere else too: copy <data>/backups/<name> to another disk.
 `,
