@@ -9,7 +9,7 @@ import { ensureDir } from '../fsutil.js'
 import { AuthStore } from '../auth/store.js'
 import { passwordProblem } from '../auth/password.js'
 import { otpauthUri } from '../auth/totp.js'
-import { listBackups, makeBackup, pruneBackups, restoreBackup } from '../store/backup.js'
+import { listBackups, makeBackup, pruneBackups, purgeDocFromBackups, restoreBackup } from '../store/backup.js'
 import { fingerprintOf } from '../tls/selfsigned.js'
 import { updateDir, requestUpdate, writeAuto } from '../update/files.js'
 import { serverUpdate } from '../update/info.js'
@@ -608,6 +608,25 @@ export async function main(argv: string[]): Promise<number> {
         if (interactive() && !p.flags.has('yes') && !(await askYesNo(`Replace the current data with backup ${name}? (The current data is backed up first.)`, false))) return 1
         const before = restoreBackup(paths, name)
         say(`Restored ${name}. Your previous data is in backup ${before.name}.`)
+        return 0
+      }
+      case 'purge': {
+        // Decision S16: delete documents here and in every backup (an owner's forget).
+        const what = p.args[1]
+        if (!what) throw new Error('Usage: krnl0 purge <document>   or   krnl0 purge <prefix>*   (e.g. krnl0 purge health:*)')
+        const store = new DocStore(paths.docs)
+        const all = store.list()
+        const names = what.endsWith('*') ? all.filter((d) => d.name.startsWith(what.slice(0, -1))).map((d) => d.name) : all.some((d) => d.name === what) ? [what] : []
+        if (names.length === 0) { say(`No document matches "${what}".`); return 0 }
+        if (interactive() && !p.flags.has('yes') && !(await askYesNo(`Delete ${names.length} document${names.length === 1 ? '' : 's'} here and in every backup? This cannot be undone.`, false))) return 1
+        let backups = 0
+        for (const name of names) {
+          const m = store.meta(name)
+          if (m && !m.deleted) await store.delete(name, m.rev)
+          await store.purge(name)
+          backups = Math.max(backups, purgeDocFromBackups(paths, name))
+        }
+        say(`Deleted ${names.length} document${names.length === 1 ? '' : 's'}${backups > 0 ? `, also from ${backups} backup${backups === 1 ? '' : 's'}` : ''}. Apps remove their copies at their next sync.`)
         return 0
       }
       case 'export': {

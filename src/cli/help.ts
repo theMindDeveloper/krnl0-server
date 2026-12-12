@@ -43,6 +43,7 @@ Your data
   docs restore <doc> <rev>  Bring one version back as the newest (stop the
                             server first; or from the app: krnl sync restore)
   export <folder>           Copy all your data out as plain files
+  purge <document>|<prefix>*  Delete documents here and in every backup
 
 Help
   help certificates | install | updates | backups | security | docker | views
@@ -121,6 +122,8 @@ time. The last 14 are kept (krnl0 config set backupsKept <n>). They live in
   krnl0 restore <name>    stop the server first; your current data is backed up
                           as "before-restore" before anything is replaced
   krnl0 export <folder>   plain copies of every board, time log and file
+  krnl0 purge health:*    delete documents (here: all health data) here and in
+                          every backup; the apps remove their copies when they sync
 
 Keep a copy somewhere else too: copy <data>/backups/<name> to another disk.
 `,

@@ -19,7 +19,7 @@ import type { TimelogStore } from '../store/timelog.js'
 import { BOARD_ID, MONTH } from '../store/timelog.js'
 import type { AssetStore } from '../store/assets.js'
 import { ASSET_ID, kindOf, mimeOf, parseAssetFile, TooLargeError } from '../store/assets.js'
-import { lastBackupAt } from '../store/backup.js'
+import { lastBackupAt, purgeDocFromBackups } from '../store/backup.js'
 import type { TlsInfo } from '../tls/index.js'
 import type { SyncHub } from '../sync/hub.js'
 import type { UpdateChecker } from '../update/check.js'
@@ -400,7 +400,9 @@ export function createApp(ctx: AppContext): {
           const body = await readJsonBody(req, putDocBody, MAX_DOC_BYTES + 4096)
           const intentHeader = req.headers['x-krnl0-intent']
           const intent = typeof intentHeader === 'string' ? intentHeader : null
-          const r = await ctx.docs.put(a, body.baseRev, body.body, by, { intent })
+          // Decision S16: data documents (health) ask to keep only their current body.
+          const historyKeep = req.headers['x-krnl0-history'] === 'latest' ? 1 : undefined
+          const r = await ctx.docs.put(a, body.baseRev, body.body, by, { intent, ...(historyKeep !== undefined ? { historyKeep } : {}) })
           if (r.ok) return sendJson(res, 200, { rev: r.rev })
           if (r.reason === 'conflict') throw new HttpError(409, 'conflict', 'Someone else changed this document. Merge and try again.', { rev: r.rev, body: r.body, deleted: r.deleted })
           if (r.reason === 'schema') throw new HttpError(409, 'schema', 'This board was saved by a newer KRNL0. Update the app.', { storedSchemaVersion: r.storedSchemaVersion })
@@ -416,8 +418,18 @@ export function createApp(ctx: AppContext): {
           if (a === 'boards') throw new HttpError(409, 'protected', 'The list of boards cannot be deleted.')
           const baseRev = Number(query.get('baseRev'))
           if (!Number.isInteger(baseRev) || baseRev < 0) throw new HttpError(400, 'invalid', 'baseRev is required.')
+          const purge = query.get('purge') === '1'
           const r = await ctx.docs.delete(a, baseRev, by)
-          if (r.ok) return sendJson(res, 200, { rev: r.rev })
+          if (r.ok) {
+            // Decision S16: the owner's forget also reaches the history and the backups.
+            if (purge) { await ctx.docs.purge(a); purgeDocFromBackups(ctx.paths, a) }
+            return sendJson(res, 200, { rev: r.rev, ...(purge ? { purged: true } : {}) })
+          }
+          if (purge && r.reason === 'missing') {
+            // Already deleted (another device's forget): its history and backups may still hold it.
+            await ctx.docs.purge(a)
+            purgeDocFromBackups(ctx.paths, a)
+          }
           if (r.reason === 'conflict') throw new HttpError(409, 'conflict', 'Someone else changed this document.', { rev: r.rev, body: r.body, deleted: r.deleted })
           throw new HttpError(404, 'not-found', 'No such document.')
         }

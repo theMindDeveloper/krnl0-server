@@ -45,6 +45,7 @@ The server has **no terminal, no AI and no board CLI** for the website (owner de
 | F30 | **Update by itself at night** (off unless the owner turns it on, in the app, the installer or `KRNL0_AUTO_UPDATE`): at 04:00 server time the updater installs a newer signed release the same way. |
 | F31 | **Status.** `GET /api/v1/server` reports `update`: current, latest, how this server updates (`one-click`, `command` with the exact command, or `none`), the job (requested, running with its step, done, failed, rolled back, with a plain reason), auto on/off, and the newest release's `minApp` and `protocol`. `krnl0 update` (status, `now`, `auto on|off`) does the same on the server. |
 | F32 | **Releases follow KRNL0.** The web app version lives in the file `web-version`. A scheduled workflow (and `gh workflow run follow-krnl0.yml`) opens a release PR when KRNL0 publishes a newer release; merging it tags the version and builds the draft; the owner's Publish moves `:latest` and makes it the release updaters see. No paid GitHub feature and no personal token. |
+| F49 | **Health data and forget** (Decision S16). The app's health and coach documents are stored like any other. A delete with `purge=1` (the app's forget) also removes the document from every backup; `krnl0 purge <document>` / `krnl0 purge <prefix>*` does it on the server. |
 | F20 | **Your data.** `krnl0 export <folder>` copies every document, time log and asset in plain files. Deleting `/data` removes everything; nothing is kept elsewhere. |
 
 ## Non-Functional Requirements

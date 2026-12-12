@@ -26,8 +26,8 @@ How the KRNL0 desktop app and the KRNL0 web app talk to a KRNL0 server (Decision
 | `GET /api/v1/server` | any | health + `update`, `tls.notAfter`, `tls.names`, `lastBackupAt` |
 | `GET /api/v1/docs` | any | `{ docs: [{ name, rev, schemaVersion, updatedAt, size, deleted? }] }` |
 | `GET /api/v1/docs/:name` | any | `{ name, rev, schemaVersion, updatedAt, body }`; 404 `not-found` / `deleted` with `rev` |
-| `PUT /api/v1/docs/:name` | any | `{ baseRev, body }` → `{ rev }`. 409 `conflict` `{ rev, body, deleted }`; 409 `schema` `{ storedSchemaVersion }`; 409 `wipe` `{ rev, body }` when an empty board (only mother windows, nothing in them) would replace a board with content and the request has no `X-KRNL0-Intent: empty` (S15) |
-| `DELETE /api/v1/docs/:name?baseRev=N` | any | → `{ rev }` (a tombstone; earlier versions stay as history); 409 `conflict`; 409 `protected` for `boards` (S15) |
+| `PUT /api/v1/docs/:name` | any | `{ baseRev, body }` → `{ rev }`. 409 `conflict` `{ rev, body, deleted }`; 409 `schema` `{ storedSchemaVersion }`; 409 `wipe` `{ rev, body }` when an empty board (only mother windows, nothing in them) would replace a board with content and the request has no `X-KRNL0-Intent: empty` (S15). `X-KRNL0-History: latest` keeps only the new body, no history (data the app merges itself, S16) |
+| `DELETE /api/v1/docs/:name?baseRev=N` | any | → `{ rev }` (a tombstone; earlier versions stay as history); 409 `conflict`; 409 `protected` for `boards` (S15). With `&purge=1` the document's history goes too and it is removed from every backup (S16) → `{ rev, purged: true }`; already deleted → 404, history and backups still purged |
 | `GET /api/v1/docs/:name/history` | any | `{ name, revisions: [{ rev, updatedAt, size, deleted, summary: { nodes, items } \| null }] }`, newest first, the last 50 (S15) |
 | `POST /api/v1/docs/:name/restore` | any | `{ rev }` → `{ rev }`: that version's body as a **new** revision (every device receives it); 404 `not-found` (S15) |
 | `GET /api/v1/timelog` | any | `{ boards: [{ id, months }] }` |
@@ -49,7 +49,7 @@ How the KRNL0 desktop app and the KRNL0 web app talk to a KRNL0 server (Decision
 
 ## Document names (what the app stores)
 
-The server does not care, but the KRNL0 app uses: `boards` (the list of boards: `boards.json`), `board:<boardId>` (one board, `board.json`), `prefs` (app preferences). Board ids come from `boards.json`, never from file paths (the app moves files when switching boards).
+The server does not care, but the KRNL0 app uses: `boards` (the list of boards: `boards.json`), `board:<boardId>` (one board, `board.json`), `prefs` (app preferences). Since KRNL0 0.21 also `health:day:YYYY-MM-DD`, `health:daily`, `health:status`, `health:forgotten` (the owner's health data) and `coach:<boardId>:log:YYYY-MM` (the study coach's log); the app merges these by content, not with `boardMerge` (Decision S16). Board ids come from `boards.json`, never from file paths (the app moves files when switching boards).
 
 ## Merging (the client's job)
 
