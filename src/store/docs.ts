@@ -26,6 +26,14 @@ import { boardSummary, isBlankBoard } from './blank.js'
 export const HISTORY_KEEP = 50
 
 export const DOC_NAME = /^[A-Za-z0-9][A-Za-z0-9:._-]{0,127}$/
+
+/**
+ * Decision S16: data documents (the owner's health and the coach's log). The
+ * app merges them itself; only clients that say so at hello hear about them,
+ * and only a purge deletes them (an older app would read a missing file as a
+ * delete). The server still reads nothing inside them.
+ */
+export const isDataDoc = (name: string): boolean => name.startsWith('health:') || name.startsWith('coach:')
 export const MAX_DOC_BYTES = 20 * 1024 * 1024
 
 const metaSchema = z.object({

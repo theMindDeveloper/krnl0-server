@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path'
 import { dataPaths } from '../src/paths.js'
 import { makeBackup, purgeDocFromBackups } from '../src/store/backup.js'
 import { DocStore } from '../src/store/docs.js'
-import { claim, pair, startTestServer, tempDir, type TestServer } from './helpers.js'
+import { claim, nextMessage, opened, pair, startTestServer, tempDir, type TestServer } from './helpers.js'
 
 let server: TestServer | null = null
 afterEach(async () => {
@@ -98,5 +98,37 @@ describe('DELETE /api/v1/docs/:name?purge=1 (S16)', () => {
     const files = docFiles(dataPaths(server.dir).docs)
     expect(files.filter((f) => f.startsWith('health%3Aday%3A2026-12-12.r'))).toEqual(['health%3Aday%3A2026-12-12.r5.json'])
     expect(files.filter((f) => f.startsWith('board%3Ab1.r')).length).toBe(5)
+  })
+
+  it('an older app cannot delete health data, nor hears of it; a new one says so at hello (S16)', async () => {
+    server = await startTestServer()
+    await claim(server)
+    const d = await pair(server)
+    const auth = { Authorization: `Bearer ${d.token}` }
+    const oldWs = server.ws(auth)
+    const newWs = server.ws(auth)
+    await opened(oldWs)
+    await opened(newWs)
+    oldWs.send(JSON.stringify({ type: 'hello', protocol: 1, client: 'desktop', version: '0.20.0' }))
+    newWs.send(JSON.stringify({ type: 'hello', protocol: 1, client: 'desktop', version: '0.21.0', features: ['data'] }))
+    await nextMessage(oldWs)
+    await nextMessage(newWs)
+    const oldSaw: string[] = []
+    oldWs.on('message', (m) => { const j = JSON.parse(String(m)) as { type: string; name?: string }; if (j.type === 'change' && j.name) oldSaw.push(j.name) })
+    const heard = nextMessage(newWs, (m) => m.type === 'change' && m.name === 'health:day:2026-12-12')
+    expect((await server.request('PUT', '/api/v1/docs/health:day:2026-12-12', { json: { baseRev: 0, body: { v: 1 } }, headers: auth })).status).toBe(200)
+    await heard
+    const board = nextMessage(oldWs, (m) => m.type === 'change' && m.name === 'board:b1')
+    expect((await server.request('PUT', '/api/v1/docs/board:b1', { json: { baseRev: 0, body: { schemaVersion: 2 } }, headers: auth })).status).toBe(200)
+    await board
+    expect(oldSaw).toEqual(['board:b1'])
+    // A plain delete (what an older app sends for a file it does not have) is refused; a purge is not.
+    const plain = await server.request('DELETE', '/api/v1/docs/health:day:2026-12-12?baseRev=1', { headers: auth })
+    expect(plain.status).toBe(409)
+    expect(plain.json()).toMatchObject({ error: { code: 'protected' } })
+    expect((await server.request('DELETE', '/api/v1/docs/coach:b1:log:2026-12?baseRev=0', { headers: auth })).status).toBe(409)
+    expect((await server.request('DELETE', '/api/v1/docs/health:day:2026-12-12?baseRev=1&purge=1', { headers: auth })).status).toBe(200)
+    oldWs.close()
+    newWs.close()
   })
 })

@@ -7,7 +7,7 @@ import type { Duplex } from 'node:stream'
 import { WebSocketServer, type WebSocket } from 'ws'
 import { z } from 'zod'
 import { PROTOCOL, VERSION } from '../version.js'
-import type { DocChange } from '../store/docs.js'
+import { isDataDoc, type DocChange } from '../store/docs.js'
 import type { TimelogChange } from '../store/timelog.js'
 import type { AssetChange } from '../store/assets.js'
 
@@ -32,9 +32,11 @@ const helloSchema = z.object({
   protocol: z.number().int(),
   client: z.enum(['web', 'desktop', 'service']),
   version: z.string().max(40).optional(),
+  /** Decision S16: 'data' = this client syncs health and coach documents (older ones never hear of them). */
+  features: z.array(z.string().max(20)).max(10).optional(),
 })
 
-interface Conn { id: string; ws: WebSocket; principal: WsPrincipal; ready: boolean; alive: boolean; sent: Map<string, string> }
+interface Conn { id: string; ws: WebSocket; principal: WsPrincipal; ready: boolean; alive: boolean; sent: Map<string, string>; data: boolean }
 
 export class SyncHub {
   private readonly wss = new WebSocketServer({ noServer: true, maxPayload: MAX_WS_MESSAGE, perMessageDeflate: false })
@@ -55,7 +57,7 @@ export class SyncHub {
   }
 
   private attach(ws: WebSocket, principal: WsPrincipal): void {
-    const conn: Conn = { id: randomBytes(9).toString('base64url'), ws, principal, ready: false, alive: true, sent: new Map() }
+    const conn: Conn = { id: randomBytes(9).toString('base64url'), ws, principal, ready: false, alive: true, sent: new Map(), data: false }
     this.conns.set(conn.id, conn)
     const helloTimer = setTimeout(() => { if (!conn.ready) ws.close(4002, 'hello expected') }, HELLO_TIMEOUT_MS)
     ws.on('pong', () => { conn.alive = true })
@@ -82,6 +84,7 @@ export class SyncHub {
           return
         }
         conn.ready = true
+        conn.data = hello.data.features?.includes('data') === true
         clearTimeout(helloTimer)
         this.send(ws, { type: 'hello', protocol: PROTOCOL, version: VERSION, connectionId: conn.id, timeZone: this.info().timeZone, serverTime: Date.now() })
         if (principal.kind === 'service') this.serviceReady?.(this.serviceOf(conn))
@@ -98,7 +101,12 @@ export class SyncHub {
 
   /** A change to every app and browser; never to a service (F47). */
   broadcast(change: Change): void {
-    for (const c of this.conns.values()) if (c.ready && c.principal.kind !== 'service') this.send(c.ws, { type: 'change', ...change })
+    const data = change.kind === 'doc' && isDataDoc(change.name)
+    for (const c of this.conns.values()) {
+      if (!c.ready || c.principal.kind === 'service') continue
+      if (data && !c.data) continue // S16: an app that does not sync health never hears of it
+      this.send(c.ws, { type: 'change', ...change })
+    }
   }
 
   /** Tells every tab to reload (a new server version is about to run). */

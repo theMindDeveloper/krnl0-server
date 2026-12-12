@@ -14,7 +14,7 @@ import { passwordProblem, PASSWORD_MAX } from '../auth/password.js'
 import type { WindowLimiter } from '../auth/ratelimit.js'
 import { safeEqual } from '../auth/tokens.js'
 import type { DocStore } from '../store/docs.js'
-import { DOC_NAME, MAX_DOC_BYTES } from '../store/docs.js'
+import { DOC_NAME, isDataDoc, MAX_DOC_BYTES } from '../store/docs.js'
 import type { TimelogStore } from '../store/timelog.js'
 import { BOARD_ID, MONTH } from '../store/timelog.js'
 import type { AssetStore } from '../store/assets.js'
@@ -416,6 +416,8 @@ export function createApp(ctx: AppContext): {
         if (method === 'DELETE') {
           // Decision S15: the list of boards is never deleted (a damaged list on one device must not empty every device).
           if (a === 'boards') throw new HttpError(409, 'protected', 'The list of boards cannot be deleted.')
+          // Decision S16: health and coach data go only by the owner's forget (purge), never by an app that lost a file.
+          if (isDataDoc(a) && query.get('purge') !== '1') throw new HttpError(409, 'protected', 'Health and coach data is deleted only by a forget.')
           const baseRev = Number(query.get('baseRev'))
           if (!Number.isInteger(baseRev) || baseRev < 0) throw new HttpError(400, 'invalid', 'baseRev is required.')
           const purge = query.get('purge') === '1'

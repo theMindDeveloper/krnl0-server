@@ -65,7 +65,7 @@ Offline: queue the board as it is and do steps 2–3 on reconnect. Same-value ed
 Auth as above (the browser sends its cookie and `Origin`; the desktop app sends `Authorization`). Messages are JSON text, at most 64 KB.
 
 ```
-→ { "type": "hello", "protocol": 1, "client": "web" | "desktop", "version": "0.13.0" }
+→ { "type": "hello", "protocol": 1, "client": "web" | "desktop", "version": "0.13.0", "features": ["data"] }
 ← { "type": "hello", "protocol": 1, "version": "0.1.0", "connectionId": "…", "timeZone": "Europe/Berlin" }
 ← { "type": "change", "kind": "doc", "name": "board:b1", "rev": 7, "deleted": false, "by": "…" | null }
 ← { "type": "change", "kind": "timelog", "boardId": "b1", "month": "2026-11", "by": … }
@@ -73,7 +73,7 @@ Auth as above (the browser sends its cookie and `Origin`; the desktop app sends 
 → { "type": "ping" }   ← { "type": "pong", "at": 1763… }
 ```
 
-Send `hello` within 10 seconds. Another protocol number gets `{ type: "error", code: "protocol", message }` and close code 4000 — show the message, it says which side to update. Close 4001 means signed out or revoked: go back to login / pairing. On reconnect, `GET /api/v1/docs` and compare revisions to catch up on what you missed.
+Send `hello` within 10 seconds. `features` is optional: `"data"` asks for notices about health and coach documents (`health:…`, `coach:…`, S16); without it they are never sent. Another protocol number gets `{ type: "error", code: "protocol", message }` and close code 4000 — show the message, it says which side to update. Close 4001 means signed out or revoked: go back to login / pairing. On reconnect, `GET /api/v1/docs` and compare revisions to catch up on what you missed.
 
 ## Views API — for other services (Decision S14)
 
