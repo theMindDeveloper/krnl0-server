@@ -2,6 +2,14 @@
 
 Every merge to `main` gets an entry here (AGENTS.md rule 2).
 
+## 2026-12-12 — Health data as plain documents; forget reaches the history and backups (S16)
+
+**Type:** Feature
+**PRs/Commits:** branch `feat/health-sync` (on top of `fix/doc-history-wipe-guard`); not merged yet
+**Files changed:** `src/store/{docs,backup}.ts`, `src/http/app.ts`, `src/cli/{main,help}.ts`, `docs/architecture/{decisions,protocol}.md`, `docs/requirements/server.md` (F49), `tests/health-docs.test.ts`
+
+**Summary:** KRNL0 now syncs the owner's health data and the study coach's log through the server as ordinary documents (KRNL0 Decision 77); the server still reads none of them. `DELETE /api/v1/docs/:name?purge=1` (the app's forget) also removes the document's history (S15) and its bodies in every backup, leaving tombstones; `krnl0 purge <doc>|<prefix>*` does it on the server. `X-KRNL0-History: latest` keeps no history for documents the app merges itself (a day of minutes written every minute would otherwise keep 50 copies). Service keys stay refused on documents.
+
 ## 2026-12-08 — Data safety: durable writes, history, no silent wipe
 
 **Type:** Bug Fix (architecture)
