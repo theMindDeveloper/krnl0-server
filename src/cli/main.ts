@@ -25,6 +25,7 @@ import { helpTopic, TOPIC_NAMES } from './help.js'
 import { DocStore } from '../store/docs.js'
 import { ServiceKeyStore, TooManyKeys, VIEW_NAMES, type ViewName } from '../views/keys.js'
 import { ViewProblem, ViewsLoader, ViewsService } from '../views/service.js'
+import { HealthEngineLoader, HealthSyncer } from '../health/syncer.js'
 
 interface Parsed { args: string[]; flags: Map<string, string | true> }
 
@@ -66,6 +67,7 @@ const KEYS: Record<string, { read: (v: string) => unknown; path: string[] }> = {
   website: { read: onOff, path: ['website'] },
   appSync: { read: onOff, path: ['appSync'] },
   viewsApi: { read: onOff, path: ['viewsApi'] },
+  healthSync: { read: onOff, path: ['healthSync'] },
   port: { read: (v) => Number(v), path: ['port'] },
   httpPort: { read: (v) => (v === 'off' ? null : Number(v)), path: ['httpPort'] },
   bind: { read: (v) => v, path: ['bind'] },
@@ -493,6 +495,36 @@ async function cmdKeys(paths: DataPaths, p: Parsed): Promise<number> {
 }
 
 /** krnl0 views <view> [--board <id>] (F46): a view as a service gets it. */
+/** Decision S17: the server's Google Health sync (status, a sync now, taking the sign-in back). */
+async function cmdHealth(paths: DataPaths, p: Parsed): Promise<number> {
+  const cfg = loadConfig(paths.config)
+  const syncer = new HealthSyncer({ on: () => cfg.healthSync, timeZone: () => cfg.timeZone, docs: new DocStore(paths.docs), stateDir: paths.state, loader: new HealthEngineLoader(() => cfg.webDir) })
+  const sub = p.args[1] ?? 'status'
+  if (sub === 'signout') {
+    syncer.clearSignin()
+    say('The Google sign-in is gone from this server. Your KRNL0 app can hand it over again (Health › Device › Sync on my KRNL0 server).')
+    return 0
+  }
+  if (sub === 'run') {
+    if (!cfg.healthSync) throw new Error('Health sync is off. Turn it on: krnl0 config set healthSync on (then restart the server).')
+    const pid = runningPid(paths)
+    if (pid !== null) { say('The server is running and syncs by itself (every 15 minutes, every 5 during a session). To sync now, use Sync now in the KRNL0 app.'); return 0 }
+    const s = await syncer.run()
+    say(s.ok ? `Synced: ${s.message ?? ''}` : `Not synced: ${s.message ?? 'no sign-in'}`)
+    return s.ok ? 0 : 1
+  }
+  if (sub !== 'status') throw new Error('Usage: krnl0 health [status|run|signout]')
+  await new HealthEngineLoader(() => cfg.webDir).get()
+  const s = syncer.status()
+  if (p.flags.has('json')) { say(JSON.stringify(s, null, 2)); return 0 }
+  say(`Health sync: ${s.on ? 'on' : 'off (krnl0 config set healthSync on)'}`)
+  say(`Sign-in: ${s.signedIn ? `handed over (${s.mode === 'own' ? 'your own Google project' : 'KRNL0 shared app'})` : s.needsSignIn ? 'Google ended it: hand it over again from the KRNL0 app' : 'none yet: hand it over from the KRNL0 app'}`)
+  if (s.lastRunAt) say(`Last sync: ${s.lastRunAt} ${s.ok ? 'ok' : 'failed'}${s.message ? ` (${s.message})` : ''}`)
+  if (s.sessionUntil) say(`A session runs: every 5 minutes until ${s.sessionUntil}`)
+  if (s.nextRunAt) say(`Next sync: ${s.nextRunAt}`)
+  return 0
+}
+
 async function cmdViews(paths: DataPaths, p: Parsed): Promise<number> {
   const view = p.args[1]
   if (!view || !(VIEW_NAMES as readonly string[]).includes(view)) throw new Error(`Usage: krnl0 views <${VIEW_NAMES.join('|')}> [--board <id>]`)
@@ -587,6 +619,7 @@ export async function main(argv: string[]): Promise<number> {
       case 'docs': return await cmdDocs(paths, p)
       case 'keys': return await cmdKeys(paths, p)
       case 'views': return await cmdViews(paths, p)
+      case 'health': return await cmdHealth(paths, p)
       case 'backup': {
         const b = makeBackup(paths, 'manual')
         const cfg = loadConfig(paths.config)

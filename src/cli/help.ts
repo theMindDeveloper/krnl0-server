@@ -34,6 +34,11 @@ Views API (other apps and screens read your day; off by default)
   views <today|week|timer> [--board <id>]
                             Print a view as a service gets it
 
+Health sync (the server reads Google Health for you; off by default)
+  config set healthSync on  Turn it on (restart to apply); the KRNL0 app hands its sign-in over
+  health [status|run|signout]
+                            What it did last; sync now (server stopped); forget the sign-in
+
 Your data
   backup                    Make a backup now
   backups                   List backups

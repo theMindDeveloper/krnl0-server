@@ -14,8 +14,14 @@ import type { AssetChange } from '../store/assets.js'
 export type Change = DocChange | TimelogChange | AssetChange
 
 export const MAX_WS_MESSAGE = 64 * 1024
-/** Decision S16: what this server offers beyond protocol 1, said in /api/v1/health and the hello. An app syncs health only with a server that says 'data'. */
-export const SERVER_FEATURES: readonly string[] = ['data']
+/**
+ * What this server offers beyond protocol 1, said in /api/v1/health and the
+ * hello. 'data' (S16): it keeps health and coach documents. 'healthSync'
+ * (S17): it syncs Google Health for the owner (only when switched on).
+ */
+export function serverFeatures(cfg: { healthSync: boolean }): string[] {
+  return ['data', ...(cfg.healthSync ? ['healthSync'] : [])]
+}
 const HEARTBEAT_MS = 30_000
 const HELLO_TIMEOUT_MS = 10_000
 
@@ -46,7 +52,7 @@ export class SyncHub {
   private readonly timer: NodeJS.Timeout
   private serviceReady: ((c: ServiceConn) => void) | null = null
 
-  constructor(private readonly info: () => { timeZone: string }) {
+  constructor(private readonly info: () => { timeZone: string; features: readonly string[] }) {
     this.timer = setInterval(() => this.heartbeat(), HEARTBEAT_MS)
     this.timer.unref()
   }
@@ -88,7 +94,7 @@ export class SyncHub {
         conn.ready = true
         conn.data = hello.data.features?.includes('data') === true
         clearTimeout(helloTimer)
-        this.send(ws, { type: 'hello', protocol: PROTOCOL, version: VERSION, connectionId: conn.id, timeZone: this.info().timeZone, serverTime: Date.now(), features: SERVER_FEATURES })
+        this.send(ws, { type: 'hello', protocol: PROTOCOL, version: VERSION, connectionId: conn.id, timeZone: this.info().timeZone, serverTime: Date.now(), features: this.info().features })
         if (principal.kind === 'service') this.serviceReady?.(this.serviceOf(conn))
         return
       }

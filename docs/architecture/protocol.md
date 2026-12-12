@@ -30,6 +30,9 @@ How the KRNL0 desktop app and the KRNL0 web app talk to a KRNL0 server (Decision
 | `DELETE /api/v1/docs/:name?baseRev=N` | any | → `{ rev }` (a tombstone; earlier versions stay as history); 409 `conflict`; 409 `protected` for `boards` (S15). With `&purge=1` the document's history goes too and it is removed from every backup (S16) → `{ rev, purged: true }`; already deleted → 404, history and backups still purged |
 | `GET /api/v1/docs/:name/history` | any | `{ name, revisions: [{ rev, updatedAt, size, deleted, summary: { nodes, items } \| null }] }`, newest first, the last 50 (S15) |
 | `POST /api/v1/docs/:name/restore` | any | `{ rev }` → `{ rev }`: that version's body as a **new** revision (every device receives it); 404 `not-found` (S15) |
+| `GET /api/v1/health-sync` | any | (S17; 404 `health-sync-off` while the switch is off) `{ on, engineProblem, signedIn, mode, needsSignIn, lastRunAt, ok, message, sessionUntil, nextRunAt, running }` |
+| `PUT /api/v1/health-sync/signin` · `DELETE …/signin` | any | `{ mode: "shared"\|"own", clientId, clientSecret, refreshToken, scopes }` → the status (the sign-in is never returned) · take it back |
+| `POST /api/v1/health-sync/run` · `POST …/hint` | any | sync now (at most once a minute) → the status · `{ running: boolean }`: a session started (every 5 minutes for up to 3 hours) or ended |
 | `GET /api/v1/timelog` | any | `{ boards: [{ id, months }] }` |
 | `POST /api/v1/timelog/:boardId` | any | `{ entries: [{ month: "YYYY-MM", entry }] }` → `{ written, skipped }` (an `entry.id` already stored is skipped) |
 | `GET /api/v1/timelog/:boardId?from=YYYY-MM&to=YYYY-MM` | any | `{ months: { "YYYY-MM": [entry, …] } }` (at most 60 months) |

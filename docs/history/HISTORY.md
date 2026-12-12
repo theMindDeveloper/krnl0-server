@@ -2,6 +2,14 @@
 
 Every merge to `main` gets an entry here (AGENTS.md rule 2).
 
+## 2026-12-12 — The server syncs Google Health for the owner (S17)
+
+**Type:** Feature
+**PRs/Commits:** branch `feat/health-sync`; not merged yet
+**Files changed:** `src/health/{signin,syncer}.ts` (new), `src/config.ts`, `src/server.ts`, `src/http/app.ts`, `src/sync/hub.ts`, `src/cli/{main,help}.ts`, docs (S17, protocol, threat model, F50, AGENTS rule 7), tests (`health-sync.test.ts`, fixture `health-web/engine/health.mjs`)
+
+**Summary:** Behind the new switch `healthSync` (off by default) the server reads Google Health into the owner's health documents with the KRNL0 app's own engine (`engine/health.mjs` from the web bundle), every 15 minutes and every 5 during a computer's session hint, so the data stays fresh with every computer off. The owner's app hands the Google sign-in over on purpose; it is sealed at rest, never returned or logged, in no backup or export, and dropped when Google ends it. The fetch reaches only Google's two hosts. `features` says `healthSync` while on; `krnl0 health status|run|signout`.
+
 ## 2026-12-12 — Health data as plain documents; forget reaches the history and backups (S16)
 
 **Type:** Feature

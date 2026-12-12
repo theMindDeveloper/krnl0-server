@@ -21,7 +21,9 @@ import type { AssetStore } from '../store/assets.js'
 import { ASSET_ID, kindOf, mimeOf, parseAssetFile, TooLargeError } from '../store/assets.js'
 import { lastBackupAt, purgeDocFromBackups } from '../store/backup.js'
 import type { TlsInfo } from '../tls/index.js'
-import { SERVER_FEATURES, type SyncHub } from '../sync/hub.js'
+import { serverFeatures, type SyncHub } from '../sync/hub.js'
+import type { HealthSyncer } from '../health/syncer.js'
+import { signinSchema } from '../health/signin.js'
 import type { UpdateChecker } from '../update/check.js'
 import { BOARD_REF, infoOf, SERVICE_KEY_PREFIX, TooManyKeys, VIEW_NAMES, type ServiceKeyStore } from '../views/keys.js'
 import { ViewProblem, type ViewsService } from '../views/service.js'
@@ -52,6 +54,8 @@ export interface AppContext {
   /** Views API keys and views (Decision S14). */
   serviceKeys: ServiceKeyStore
   views: ViewsService
+  /** Decision S17: the server's Google Health sync. */
+  healthSync: HealthSyncer
   /** Per service key: 240 requests per 15 minutes (F45). */
   viewLimiter: WindowLimiter
   /** The folder the server shares with its updater (Decision S12). */
@@ -72,6 +76,7 @@ const loginBody = z.object({ password: passwordField, code: codeField }).strict(
 const pairBody = z.object({ password: passwordField, code: codeField, name: z.string().min(1).max(80), platform: z.string().max(40).default('') }).strict()
 const updateBody = z.object({ password: passwordField, code: codeField }).strict()
 const autoBody = z.object({ on: z.boolean(), password: passwordField, code: codeField }).strict()
+const hintBody = z.object({ running: z.boolean() }).strict()
 const putDocBody = z.object({ baseRev: z.number().int().min(0), body: z.unknown() }).strict()
 const restoreDocBody = z.object({ rev: z.number().int().min(1) }).strict()
 const keyBody = z.object({
@@ -190,7 +195,7 @@ export function createApp(ctx: AppContext): {
       appSync: cfg.appSync,
       viewsApi: cfg.viewsApi,
       // Decision S16: what this server can do beyond protocol 1 ('data': health and coach documents)
-      features: SERVER_FEATURES,
+      features: serverFeatures(cfg),
       needsSetup: !auth.hasOwner(),
       timeZone: cfg.timeZone,
       time: Date.now(),
@@ -331,6 +336,33 @@ export function createApp(ctx: AppContext): {
         tls: { mode: t.mode, fingerprint: t.fingerprint, notAfter: t.notAfter?.toISOString() ?? null, names: t.names },
         lastBackupAt: lastBackupAt(ctx.paths)?.toISOString() ?? null,
       })
+    }
+
+    // Decision S17: the server syncs Google Health for the owner (switch healthSync, off by default).
+    if (head === 'health-sync') {
+      if (!cfg.healthSync) throw new HttpError(404, 'health-sync-off', 'Health sync is off on this server. Turn it on: krnl0 config set healthSync on')
+      const hs = ctx.healthSync
+      if (!a && method === 'GET') return sendJson(res, 200, hs.status())
+      if (a === 'signin' && !b && method === 'PUT') {
+        const body = await readJsonBody(req, signinSchema, 16 * 1024)
+        log.info('Health sign-in handed over by the owner', { by: p.kind, mode: body.mode })
+        return sendJson(res, 200, hs.setSignin(body))
+      }
+      if (a === 'signin' && !b && method === 'DELETE') {
+        log.info('Health sign-in taken back', { by: p.kind })
+        return sendJson(res, 200, hs.clearSignin())
+      }
+      if (a === 'run' && !b && method === 'POST') {
+        // At most once a minute: Google limits requests per user.
+        const last = hs.status().lastRunAt
+        if (!last || Date.now() - Date.parse(last) > 60_000) return sendJson(res, 200, await hs.run())
+        return sendJson(res, 200, hs.status())
+      }
+      if (a === 'hint' && !b && method === 'POST') {
+        const body = await readJsonBody(req, hintBody, 1024)
+        return sendJson(res, 200, hs.hint(body.running))
+      }
+      throw new HttpError(404, 'not-found', 'No such route.')
     }
 
     if (head === 'devices') {
