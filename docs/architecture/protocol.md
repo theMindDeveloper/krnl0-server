@@ -73,7 +73,7 @@ Auth as above (the browser sends its cookie and `Origin`; the desktop app sends 
 → { "type": "ping" }   ← { "type": "pong", "at": 1763… }
 ```
 
-Send `hello` within 10 seconds. `features` is optional: `"data"` asks for notices about health and coach documents (`health:…`, `coach:…`, S16); without it they are never sent. Another protocol number gets `{ type: "error", code: "protocol", message }` and close code 4000 — show the message, it says which side to update. Close 4001 means signed out or revoked: go back to login / pairing. On reconnect, `GET /api/v1/docs` and compare revisions to catch up on what you missed.
+Send `hello` within 10 seconds. `features` is optional: `"data"` asks for notices about health and coach documents (`health:…`, `coach:…`, S16); without it they are never sent. The server says what it offers the same way: `features` in its hello and in `GET /api/v1/health` (`["data"]` since S16); an app syncs health only with a server that lists `data`. Another protocol number gets `{ type: "error", code: "protocol", message }` and close code 4000 — show the message, it says which side to update. Close 4001 means signed out or revoked: go back to login / pairing. On reconnect, `GET /api/v1/docs` and compare revisions to catch up on what you missed.
 
 ## Views API — for other services (Decision S14)
 

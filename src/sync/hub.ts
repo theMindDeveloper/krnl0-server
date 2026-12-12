@@ -14,6 +14,8 @@ import type { AssetChange } from '../store/assets.js'
 export type Change = DocChange | TimelogChange | AssetChange
 
 export const MAX_WS_MESSAGE = 64 * 1024
+/** Decision S16: what this server offers beyond protocol 1, said in /api/v1/health and the hello. An app syncs health only with a server that says 'data'. */
+export const SERVER_FEATURES: readonly string[] = ['data']
 const HEARTBEAT_MS = 30_000
 const HELLO_TIMEOUT_MS = 10_000
 
@@ -86,7 +88,7 @@ export class SyncHub {
         conn.ready = true
         conn.data = hello.data.features?.includes('data') === true
         clearTimeout(helloTimer)
-        this.send(ws, { type: 'hello', protocol: PROTOCOL, version: VERSION, connectionId: conn.id, timeZone: this.info().timeZone, serverTime: Date.now() })
+        this.send(ws, { type: 'hello', protocol: PROTOCOL, version: VERSION, connectionId: conn.id, timeZone: this.info().timeZone, serverTime: Date.now(), features: SERVER_FEATURES })
         if (principal.kind === 'service') this.serviceReady?.(this.serviceOf(conn))
         return
       }

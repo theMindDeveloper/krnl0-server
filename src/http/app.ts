@@ -21,7 +21,7 @@ import type { AssetStore } from '../store/assets.js'
 import { ASSET_ID, kindOf, mimeOf, parseAssetFile, TooLargeError } from '../store/assets.js'
 import { lastBackupAt, purgeDocFromBackups } from '../store/backup.js'
 import type { TlsInfo } from '../tls/index.js'
-import type { SyncHub } from '../sync/hub.js'
+import { SERVER_FEATURES, type SyncHub } from '../sync/hub.js'
 import type { UpdateChecker } from '../update/check.js'
 import { BOARD_REF, infoOf, SERVICE_KEY_PREFIX, TooManyKeys, VIEW_NAMES, type ServiceKeyStore } from '../views/keys.js'
 import { ViewProblem, type ViewsService } from '../views/service.js'
@@ -189,6 +189,8 @@ export function createApp(ctx: AppContext): {
       website: cfg.website,
       appSync: cfg.appSync,
       viewsApi: cfg.viewsApi,
+      // Decision S16: what this server can do beyond protocol 1 ('data': health and coach documents)
+      features: SERVER_FEATURES,
       needsSetup: !auth.hasOwner(),
       timeZone: cfg.timeZone,
       time: Date.now(),

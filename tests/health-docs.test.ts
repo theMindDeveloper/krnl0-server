@@ -112,7 +112,8 @@ describe('DELETE /api/v1/docs/:name?purge=1 (S16)', () => {
     oldWs.send(JSON.stringify({ type: 'hello', protocol: 1, client: 'desktop', version: '0.20.0' }))
     newWs.send(JSON.stringify({ type: 'hello', protocol: 1, client: 'desktop', version: '0.21.0', features: ['data'] }))
     await nextMessage(oldWs)
-    await nextMessage(newWs)
+    expect(await nextMessage(newWs)).toMatchObject({ type: 'hello', features: ['data'] })
+    expect((await server.request('GET', '/api/v1/health')).json()).toMatchObject({ features: ['data'] })
     const oldSaw: string[] = []
     oldWs.on('message', (m) => { const j = JSON.parse(String(m)) as { type: string; name?: string }; if (j.type === 'change' && j.name) oldSaw.push(j.name) })
     const heard = nextMessage(newWs, (m) => m.type === 'change' && m.name === 'health:day:2026-12-12')
