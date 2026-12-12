@@ -136,3 +136,20 @@ The web app version is the file `web-version` (was the repository variable `KRNL
 **Consequences.** An old server ignores `purge=1` (the document is still deleted; its backups expire after `backupsKept` days); the app says so in its sync status. `GET /api/v1/docs` lists about 370 more documents a year; each is a short meta line.
 
 **Runtime dependencies (S10).** None new.
+
+## Decision S17 — The server syncs Google Health for the owner, behind a switch (2026-12-12)
+
+**Context.** With S16 the server keeps the owner's health data, but only a computer that is on fetches it from Google. The owner wants the data fresh with every computer off (phone and website included), from their own server (KRNL0 Decision 77, phase C). That is a new outgoing connection, and the server would hold a Google sign-in.
+
+**Decision.**
+1. **A switch, off by default.** `healthSync` (`krnl0 config set healthSync on`, `KRNL0_HEALTH_SYNC`). Off: every health-sync route answers 404 and nothing reaches Google. The server says `features: ["data", "healthSync"]` only when it is on.
+2. **The app's code does the syncing.** As S14 does for views: the KRNL0 web bundle ships `engine/health.mjs` (the app's own pure sync core, `HEALTH_ENGINE = 1`); the server loads it from `webDir` and gives it a fetch that reaches only `oauth2.googleapis.com` and `health.googleapis.com`, a clock, the owner's time zone and a store over its own documents. No Google parsing is written here (S1, S14's "not chosen 4"). A missing or other-version module turns the syncer off and says so.
+3. **The sign-in is handed over by the owner, write only.** The desktop app sends it on the owner's click (`PUT /api/v1/health-sync/signin`: mode, client id and secret, refresh token, scopes). It is sealed (AES-256-GCM) in `<data>/state/health-signin.json` with a key in `<data>/state/health.key` (0600); `state/` is in no backup and no `krnl0 export`. It is never returned, never logged. The key sits next to it: the seal protects copies of the file, not a disk someone else reads. `DELETE` (the app's disconnect, `krnl0 health signout`) removes it; Google's `invalid_grant` removes it too and the status says "needs sign-in".
+4. **When.** Every 15 minutes; every 5 while a computer says a session runs (`POST …/hint`, which lapses by itself after 3 hours); on `POST …/run`. Writes go through the document store with the app's merge on a conflict, so a computer syncing at the same time is harmless.
+5. **Forget.** The syncer reads nothing from before the owner's last forget (`health:forgotten`).
+
+**Routes** (device or session; Origin/CSRF for the browser; zod and size limits; service keys refused): `GET /api/v1/health-sync` (on, signed in, account, last run, its result, next run, session until), `PUT|DELETE /api/v1/health-sync/signin`, `POST /api/v1/health-sync/run`, `POST /api/v1/health-sync/hint`. CLI: `krnl0 health status|run|signout`.
+
+**Amends.** AGENTS rule 7 (a third-party connection, behind this switch) and the threat model ("new outgoing connections need a decision entry and a switch": this is it).
+
+**Runtime dependencies (S10).** None new (Node's crypto and fetch).
