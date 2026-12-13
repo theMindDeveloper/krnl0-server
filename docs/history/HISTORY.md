@@ -2,6 +2,14 @@
 
 Every merge to `main` gets an entry here (AGENTS.md rule 2).
 
+## 2026-12-14 — 0.4.2 published
+
+**Type:** Chore
+**PRs/Commits:** #50, tag `v0.4.2`
+**Files changed:** docs/history/HISTORY.md
+
+**Summary:** Verified (signed by release.yml@refs/tags/v0.4.2; 9 files match; image sha256:511d8246…) and published; the published workflow passed, so updaters and `:latest` follow. The server's website is KRNL0 0.21.2.
+
 ## 2026-12-13 — Release 0.4.2: the website is KRNL0 0.21.2
 
 **Type:** Release
