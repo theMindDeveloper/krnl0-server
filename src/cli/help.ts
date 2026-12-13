@@ -44,7 +44,8 @@ Your data
   backups                   List backups
   restore <name>            Bring a backup back (stop the server first)
   docs                      Boards and other documents, with their version
-  docs history <doc>        The last 50 versions of one (e.g. board:board-abc)
+  docs history <doc>        Earlier versions of one, back to 30 days
+                            (e.g. board:board-abc)
   docs restore <doc> <rev>  Bring one version back as the newest (stop the
                             server first; or from the app: krnl sync restore)
   export <folder>           Copy all your data out as plain files
