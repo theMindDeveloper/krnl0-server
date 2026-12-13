@@ -129,6 +129,7 @@ describe('crash safety (Decision S11)', () => {
     expect(after.sweep()).toBe(1)
     expect(existsSync(join(dir, 'board%3Ab1.r2.json'))).toBe(false)
     expect(await after.put('board:b1', 1, { schemaVersion: 2, v: 'next' })).toEqual({ ok: true, rev: 2 })
-    expect(existsSync(join(dir, 'board%3Ab1.r1.json'))).toBe(false)
+    // Revision 1 stays as history (Decision S15).
+    expect(existsSync(join(dir, 'board%3Ab1.r1.json'))).toBe(true)
   })
 })

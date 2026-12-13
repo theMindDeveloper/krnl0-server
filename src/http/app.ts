@@ -73,6 +73,7 @@ const pairBody = z.object({ password: passwordField, code: codeField, name: z.st
 const updateBody = z.object({ password: passwordField, code: codeField }).strict()
 const autoBody = z.object({ on: z.boolean(), password: passwordField, code: codeField }).strict()
 const putDocBody = z.object({ baseRev: z.number().int().min(0), body: z.unknown() }).strict()
+const restoreDocBody = z.object({ rev: z.number().int().min(1) }).strict()
 const keyBody = z.object({
   name: z.string().trim().min(1).max(60),
   views: z.array(z.enum(VIEW_NAMES)).min(1).max(VIEW_NAMES.length),
@@ -397,13 +398,22 @@ export function createApp(ctx: AppContext): {
         }
         if (method === 'PUT') {
           const body = await readJsonBody(req, putDocBody, MAX_DOC_BYTES + 4096)
-          const r = await ctx.docs.put(a, body.baseRev, body.body, by)
+          const intentHeader = req.headers['x-krnl0-intent']
+          const intent = typeof intentHeader === 'string' ? intentHeader : null
+          const r = await ctx.docs.put(a, body.baseRev, body.body, by, { intent })
           if (r.ok) return sendJson(res, 200, { rev: r.rev })
           if (r.reason === 'conflict') throw new HttpError(409, 'conflict', 'Someone else changed this document. Merge and try again.', { rev: r.rev, body: r.body, deleted: r.deleted })
           if (r.reason === 'schema') throw new HttpError(409, 'schema', 'This board was saved by a newer KRNL0. Update the app.', { storedSchemaVersion: r.storedSchemaVersion })
+          if (r.reason === 'wipe') {
+            // Decision S15: a device sent an empty board over a board with content without saying it means it.
+            log.warn('Refused an empty board over a board with content', { doc: a, rev: r.rev, by })
+            throw new HttpError(409, 'wipe', 'The server kept its board: an empty board would replace it. Reset the board on purpose to empty it.', { rev: r.rev, body: r.body })
+          }
           throw new HttpError(400, 'invalid', r.message)
         }
         if (method === 'DELETE') {
+          // Decision S15: the list of boards is never deleted (a damaged list on one device must not empty every device).
+          if (a === 'boards') throw new HttpError(409, 'protected', 'The list of boards cannot be deleted.')
           const baseRev = Number(query.get('baseRev'))
           if (!Number.isInteger(baseRev) || baseRev < 0) throw new HttpError(400, 'invalid', 'baseRev is required.')
           const r = await ctx.docs.delete(a, baseRev, by)
@@ -411,6 +421,19 @@ export function createApp(ctx: AppContext): {
           if (r.reason === 'conflict') throw new HttpError(409, 'conflict', 'Someone else changed this document.', { rev: r.rev, body: r.body, deleted: r.deleted })
           throw new HttpError(404, 'not-found', 'No such document.')
         }
+      }
+      // Decision S15: earlier versions of a document, and bringing one back.
+      if (a && b === 'history' && method === 'GET') {
+        if (!DOC_NAME.test(a)) throw new HttpError(400, 'bad-name', 'Bad document name.')
+        return sendJson(res, 200, { name: a, revisions: ctx.docs.history(a) })
+      }
+      if (a && b === 'restore' && method === 'POST') {
+        if (!DOC_NAME.test(a)) throw new HttpError(400, 'bad-name', 'Bad document name.')
+        const body = await readJsonBody(req, restoreDocBody)
+        const r = await ctx.docs.restore(a, body.rev, by)
+        if (!r.ok) throw new HttpError(404, 'not-found', `Version ${body.rev} of this document is not on the server.`)
+        log.info('Document restored', { doc: a, from: body.rev, rev: r.rev, by })
+        return sendJson(res, 200, { rev: r.rev })
       }
     }
 

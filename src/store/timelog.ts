@@ -2,9 +2,31 @@
 // The client says which month an entry belongs to; the server reads nothing
 // else of it except an optional string `id` used to drop duplicates.
 
-import { appendFileSync, existsSync, readFileSync, readdirSync, renameSync } from 'node:fs'
+import { closeSync, existsSync, fstatSync, fsyncSync, openSync, readFileSync, readSync, readdirSync, renameSync, writeSync } from 'node:fs'
 import { join } from 'node:path'
 import { ensureDir, KeyedLock } from '../fsutil.js'
+
+/**
+ * Append lines and flush them to the disk (Decision S15). A file whose last
+ * byte is not a newline (a torn line, or zeros from a power cut) gets one
+ * first, so the damage stays on its own skipped line.
+ */
+function appendDurable(path: string, text: string): void {
+  const fd = openSync(path, 'a+', 0o600)
+  try {
+    const size = fstatSync(fd).size
+    let lead = ''
+    if (size > 0) {
+      const last = Buffer.alloc(1)
+      readSync(fd, last, 0, 1, size - 1)
+      if (last[0] !== 0x0a) lead = '\n'
+    }
+    writeSync(fd, lead + text, null, 'utf8')
+    fsyncSync(fd)
+  } finally {
+    closeSync(fd)
+  }
+}
 
 export const BOARD_ID = /^[A-Za-z0-9_-]{1,80}$/
 export const MONTH = /^\d{4}-(0[1-9]|1[0-2])$/
@@ -40,7 +62,9 @@ export class TimelogStore {
     const p = this.file(boardId, month)
     if (!existsSync(p)) return []
     const out: unknown[] = []
-    for (const line of readFileSync(p, 'utf8').split('\n')) {
+    for (const raw of readFileSync(p, 'utf8').split('\n')) {
+      // Zero bytes from a power cut are not part of any entry (Decision S15).
+      const line = raw.replace(/\0+/g, '')
       if (!line.trim()) continue
       try { out.push(JSON.parse(line)) } catch { /* a torn last line from a crash is skipped */ }
     }
@@ -81,7 +105,7 @@ export class TimelogStore {
         })
         if (keep.length > 0) {
           ensureDir(this.boardDir(boardId))
-          appendFileSync(this.file(boardId, month), keep.join('\n') + '\n', { mode: 0o600 })
+          appendDurable(this.file(boardId, month), keep.join('\n') + '\n')
           written += keep.length
           this.onChange({ kind: 'timelog', boardId, month, by })
         }

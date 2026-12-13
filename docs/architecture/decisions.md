@@ -106,3 +106,18 @@ The web app version is the file `web-version` (was the repository variable `KRNL
 **Not chosen.** (1) The server as the screens' backend (the parked branch): screen code in KRNL0 for everyone, and no way to sit beside weather and stocks in another backend. (2) A separate KRNL0 screens add-on: a second program, key, address and release train, and still a copy of what Terminus already does. (3) Exposing raw board documents to services: every service would parse the board schema and break when it changes. (4) The views logic written again on the server: the drift S1 was written to prevent.
 
 **Runtime dependencies (S10).** None new.
+
+## Decision S15 — Durable writes, history, and no silent wipe (2026-12-08)
+
+**Context.** On 2026-12-06 the owner's desktop lost power right after a save; its `board.json` became zeros. On the next start the app showed the first layout and uploaded it as an edit. The server took it (any upload is trusted), kept no earlier version (`removeBodiesExcept` deleted every body but the current one), and the phone showed an empty board. Only the daily backup held the board. KRNL0 Decision 71 fixes the app side; this is the server side.
+
+**Decision.**
+- **Durable writes.** `writeFileAtomic` flushes the temp file (`fsync`) before the rename and the folder after it; time log appends are flushed, and a month file whose last byte is not a newline (a torn line, zeros) gets one before the next lines. Readers skip zero bytes.
+- **History.** Each document keeps its last 50 bodies (`<doc>.r<rev>.json`, rev ≤ meta.rev), also after a delete. `sweep()` removes only bodies newer than the meta (crash leftovers) and keeps everything when a meta is damaged. `GET /api/v1/docs/:name/history`, `POST /api/v1/docs/:name/restore { rev }` (writes the old body as a **new** revision — never backwards, which devices would ignore), `krnl0 docs [history|restore]` (restore with the server stopped; from the app, `krnl sync restore`).
+- **No silent wipe.** A `PUT` of a board document whose body is empty (only mother windows, nothing in them, no edges; `src/store/blank.ts`, a copy of the app's rule) over a stored board with content is refused with 409 `wipe` and the stored board, unless the request says `X-KRNL0-Intent: empty`. New apps send it for a reset and take the server's board on `wipe`; older apps see a conflict, merge, are refused again and pause, so they never spread it. Deleting `boards` (the board list) is refused (409 `protected`).
+
+**Amends S1.** The server reads one structural property of a board (empty or not) besides `schemaVersion`; it still writes no board logic.
+
+**Not chosen.** (1) Refusing any upload that removes "a lot": a real clean-up would be refused; only the empty board is unambiguous. (2) Restoring a whole backup for a single board: it moves every document backwards and devices ignore lower revisions. (3) Unlimited history: 50 versions is days of normal use at a few MB per board; daily backups cover longer.
+
+**Consequences.** Backups grow by the history (about 50 × board size per board). Runtime dependencies (S10): none new.
