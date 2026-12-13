@@ -14,14 +14,16 @@ import { passwordProblem, PASSWORD_MAX } from '../auth/password.js'
 import type { WindowLimiter } from '../auth/ratelimit.js'
 import { safeEqual } from '../auth/tokens.js'
 import type { DocStore } from '../store/docs.js'
-import { DOC_NAME, MAX_DOC_BYTES } from '../store/docs.js'
+import { DOC_NAME, isDataDoc, MAX_DOC_BYTES } from '../store/docs.js'
 import type { TimelogStore } from '../store/timelog.js'
 import { BOARD_ID, MONTH } from '../store/timelog.js'
 import type { AssetStore } from '../store/assets.js'
 import { ASSET_ID, kindOf, mimeOf, parseAssetFile, TooLargeError } from '../store/assets.js'
-import { lastBackupAt } from '../store/backup.js'
+import { lastBackupAt, purgeDocFromBackups } from '../store/backup.js'
 import type { TlsInfo } from '../tls/index.js'
-import type { SyncHub } from '../sync/hub.js'
+import { serverFeatures, type SyncHub } from '../sync/hub.js'
+import type { HealthSyncer } from '../health/syncer.js'
+import { signinSchema } from '../health/signin.js'
 import type { UpdateChecker } from '../update/check.js'
 import { BOARD_REF, infoOf, SERVICE_KEY_PREFIX, TooManyKeys, VIEW_NAMES, type ServiceKeyStore } from '../views/keys.js'
 import { ViewProblem, type ViewsService } from '../views/service.js'
@@ -52,6 +54,8 @@ export interface AppContext {
   /** Views API keys and views (Decision S14). */
   serviceKeys: ServiceKeyStore
   views: ViewsService
+  /** Decision S17: the server's Google Health sync. */
+  healthSync: HealthSyncer
   /** Per service key: 240 requests per 15 minutes (F45). */
   viewLimiter: WindowLimiter
   /** The folder the server shares with its updater (Decision S12). */
@@ -72,6 +76,7 @@ const loginBody = z.object({ password: passwordField, code: codeField }).strict(
 const pairBody = z.object({ password: passwordField, code: codeField, name: z.string().min(1).max(80), platform: z.string().max(40).default('') }).strict()
 const updateBody = z.object({ password: passwordField, code: codeField }).strict()
 const autoBody = z.object({ on: z.boolean(), password: passwordField, code: codeField }).strict()
+const hintBody = z.object({ running: z.boolean() }).strict()
 const putDocBody = z.object({ baseRev: z.number().int().min(0), body: z.unknown() }).strict()
 const restoreDocBody = z.object({ rev: z.number().int().min(1) }).strict()
 const keyBody = z.object({
@@ -189,6 +194,8 @@ export function createApp(ctx: AppContext): {
       website: cfg.website,
       appSync: cfg.appSync,
       viewsApi: cfg.viewsApi,
+      // Decision S16: what this server can do beyond protocol 1 ('data': health and coach documents)
+      features: serverFeatures(cfg),
       needsSetup: !auth.hasOwner(),
       timeZone: cfg.timeZone,
       time: Date.now(),
@@ -331,6 +338,33 @@ export function createApp(ctx: AppContext): {
       })
     }
 
+    // Decision S17: the server syncs Google Health for the owner (switch healthSync, off by default).
+    if (head === 'health-sync') {
+      if (!cfg.healthSync) throw new HttpError(404, 'health-sync-off', 'Health sync is off on this server. Turn it on: krnl0 config set healthSync on')
+      const hs = ctx.healthSync
+      if (!a && method === 'GET') return sendJson(res, 200, hs.status())
+      if (a === 'signin' && !b && method === 'PUT') {
+        const body = await readJsonBody(req, signinSchema, 16 * 1024)
+        log.info('Health sign-in handed over by the owner', { by: p.kind, mode: body.mode })
+        return sendJson(res, 200, hs.setSignin(body))
+      }
+      if (a === 'signin' && !b && method === 'DELETE') {
+        log.info('Health sign-in taken back', { by: p.kind })
+        return sendJson(res, 200, hs.clearSignin())
+      }
+      if (a === 'run' && !b && method === 'POST') {
+        // At most once a minute: Google limits requests per user.
+        const last = hs.status().lastRunAt
+        if (!last || Date.now() - Date.parse(last) > 60_000) return sendJson(res, 200, await hs.run())
+        return sendJson(res, 200, hs.status())
+      }
+      if (a === 'hint' && !b && method === 'POST') {
+        const body = await readJsonBody(req, hintBody, 1024)
+        return sendJson(res, 200, hs.hint(body.running))
+      }
+      throw new HttpError(404, 'not-found', 'No such route.')
+    }
+
     if (head === 'devices') {
       if (!a && method === 'GET') {
         const current = p.kind === 'device' ? p.device.id : null
@@ -400,7 +434,9 @@ export function createApp(ctx: AppContext): {
           const body = await readJsonBody(req, putDocBody, MAX_DOC_BYTES + 4096)
           const intentHeader = req.headers['x-krnl0-intent']
           const intent = typeof intentHeader === 'string' ? intentHeader : null
-          const r = await ctx.docs.put(a, body.baseRev, body.body, by, { intent })
+          // Decision S16: data documents (health) ask to keep only their current body.
+          const historyKeep = req.headers['x-krnl0-history'] === 'latest' ? 1 : undefined
+          const r = await ctx.docs.put(a, body.baseRev, body.body, by, { intent, ...(historyKeep !== undefined ? { historyKeep } : {}) })
           if (r.ok) return sendJson(res, 200, { rev: r.rev })
           if (r.reason === 'conflict') throw new HttpError(409, 'conflict', 'Someone else changed this document. Merge and try again.', { rev: r.rev, body: r.body, deleted: r.deleted })
           if (r.reason === 'schema') throw new HttpError(409, 'schema', 'This board was saved by a newer KRNL0. Update the app.', { storedSchemaVersion: r.storedSchemaVersion })
@@ -414,10 +450,22 @@ export function createApp(ctx: AppContext): {
         if (method === 'DELETE') {
           // Decision S15: the list of boards is never deleted (a damaged list on one device must not empty every device).
           if (a === 'boards') throw new HttpError(409, 'protected', 'The list of boards cannot be deleted.')
+          // Decision S16: health and coach data go only by the owner's forget (purge), never by an app that lost a file.
+          if (isDataDoc(a) && query.get('purge') !== '1') throw new HttpError(409, 'protected', 'Health and coach data is deleted only by a forget.')
           const baseRev = Number(query.get('baseRev'))
           if (!Number.isInteger(baseRev) || baseRev < 0) throw new HttpError(400, 'invalid', 'baseRev is required.')
+          const purge = query.get('purge') === '1'
           const r = await ctx.docs.delete(a, baseRev, by)
-          if (r.ok) return sendJson(res, 200, { rev: r.rev })
+          if (r.ok) {
+            // Decision S16: the owner's forget also reaches the history and the backups.
+            if (purge) { await ctx.docs.purge(a); purgeDocFromBackups(ctx.paths, a) }
+            return sendJson(res, 200, { rev: r.rev, ...(purge ? { purged: true } : {}) })
+          }
+          if (purge && r.reason === 'missing') {
+            // Already deleted (another device's forget): its history and backups may still hold it.
+            await ctx.docs.purge(a)
+            purgeDocFromBackups(ctx.paths, a)
+          }
           if (r.reason === 'conflict') throw new HttpError(409, 'conflict', 'Someone else changed this document.', { rev: r.rev, body: r.body, deleted: r.deleted })
           throw new HttpError(404, 'not-found', 'No such document.')
         }

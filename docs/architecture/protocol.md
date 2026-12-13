@@ -26,10 +26,13 @@ How the KRNL0 desktop app and the KRNL0 web app talk to a KRNL0 server (Decision
 | `GET /api/v1/server` | any | health + `update`, `tls.notAfter`, `tls.names`, `lastBackupAt` |
 | `GET /api/v1/docs` | any | `{ docs: [{ name, rev, schemaVersion, updatedAt, size, deleted? }] }` |
 | `GET /api/v1/docs/:name` | any | `{ name, rev, schemaVersion, updatedAt, body }`; 404 `not-found` / `deleted` with `rev` |
-| `PUT /api/v1/docs/:name` | any | `{ baseRev, body }` → `{ rev }`. 409 `conflict` `{ rev, body, deleted }`; 409 `schema` `{ storedSchemaVersion }`; 409 `wipe` `{ rev, body }` when an empty board (only mother windows, nothing in them) would replace a board with content and the request has no `X-KRNL0-Intent: empty` (S15) |
-| `DELETE /api/v1/docs/:name?baseRev=N` | any | → `{ rev }` (a tombstone; earlier versions stay as history); 409 `conflict`; 409 `protected` for `boards` (S15) |
+| `PUT /api/v1/docs/:name` | any | `{ baseRev, body }` → `{ rev }`. 409 `conflict` `{ rev, body, deleted }`; 409 `schema` `{ storedSchemaVersion }`; 409 `wipe` `{ rev, body }` when an empty board (only mother windows, nothing in them) would replace a board with content and the request has no `X-KRNL0-Intent: empty` (S15). `X-KRNL0-History: latest` keeps only the new body, no history (data the app merges itself, S16) |
+| `DELETE /api/v1/docs/:name?baseRev=N` | any | → `{ rev }` (a tombstone; earlier versions stay as history); 409 `conflict`; 409 `protected` for `boards` (S15). With `&purge=1` the document's history goes too and it is removed from every backup (S16) → `{ rev, purged: true }`; already deleted → 404, history and backups still purged |
 | `GET /api/v1/docs/:name/history` | any | `{ name, revisions: [{ rev, updatedAt, size, deleted, summary: { nodes, items } \| null }] }`, newest first, the last 50 (S15) |
 | `POST /api/v1/docs/:name/restore` | any | `{ rev }` → `{ rev }`: that version's body as a **new** revision (every device receives it); 404 `not-found` (S15) |
+| `GET /api/v1/health-sync` | any | (S17; 404 `health-sync-off` while the switch is off) `{ on, engineProblem, signedIn, mode, needsSignIn, lastRunAt, ok, message, sessionUntil, nextRunAt, running }` |
+| `PUT /api/v1/health-sync/signin` · `DELETE …/signin` | any | `{ mode: "shared"\|"own", clientId, clientSecret, refreshToken, scopes }` → the status (the sign-in is never returned) · take it back |
+| `POST /api/v1/health-sync/run` · `POST …/hint` | any | sync now (at most once a minute) → the status · `{ running: boolean }`: a session started (every 5 minutes for up to 3 hours) or ended |
 | `GET /api/v1/timelog` | any | `{ boards: [{ id, months }] }` |
 | `POST /api/v1/timelog/:boardId` | any | `{ entries: [{ month: "YYYY-MM", entry }] }` → `{ written, skipped }` (an `entry.id` already stored is skipped) |
 | `GET /api/v1/timelog/:boardId?from=YYYY-MM&to=YYYY-MM` | any | `{ months: { "YYYY-MM": [entry, …] } }` (at most 60 months) |
@@ -49,7 +52,7 @@ How the KRNL0 desktop app and the KRNL0 web app talk to a KRNL0 server (Decision
 
 ## Document names (what the app stores)
 
-The server does not care, but the KRNL0 app uses: `boards` (the list of boards: `boards.json`), `board:<boardId>` (one board, `board.json`), `prefs` (app preferences). Board ids come from `boards.json`, never from file paths (the app moves files when switching boards).
+The server does not care, but the KRNL0 app uses: `boards` (the list of boards: `boards.json`), `board:<boardId>` (one board, `board.json`), `prefs` (app preferences). Since KRNL0 0.21 also `health:day:YYYY-MM-DD`, `health:daily`, `health:status`, `health:forgotten` (the owner's health data) and `coach:<boardId>:log:YYYY-MM` (the study coach's log); the app merges these by content, not with `boardMerge` (Decision S16). Board ids come from `boards.json`, never from file paths (the app moves files when switching boards).
 
 ## Merging (the client's job)
 
@@ -65,7 +68,7 @@ Offline: queue the board as it is and do steps 2–3 on reconnect. Same-value ed
 Auth as above (the browser sends its cookie and `Origin`; the desktop app sends `Authorization`). Messages are JSON text, at most 64 KB.
 
 ```
-→ { "type": "hello", "protocol": 1, "client": "web" | "desktop", "version": "0.13.0" }
+→ { "type": "hello", "protocol": 1, "client": "web" | "desktop", "version": "0.13.0", "features": ["data"] }
 ← { "type": "hello", "protocol": 1, "version": "0.1.0", "connectionId": "…", "timeZone": "Europe/Berlin" }
 ← { "type": "change", "kind": "doc", "name": "board:b1", "rev": 7, "deleted": false, "by": "…" | null }
 ← { "type": "change", "kind": "timelog", "boardId": "b1", "month": "2026-11", "by": … }
@@ -73,7 +76,7 @@ Auth as above (the browser sends its cookie and `Origin`; the desktop app sends 
 → { "type": "ping" }   ← { "type": "pong", "at": 1763… }
 ```
 
-Send `hello` within 10 seconds. Another protocol number gets `{ type: "error", code: "protocol", message }` and close code 4000 — show the message, it says which side to update. Close 4001 means signed out or revoked: go back to login / pairing. On reconnect, `GET /api/v1/docs` and compare revisions to catch up on what you missed.
+Send `hello` within 10 seconds. `features` is optional: `"data"` asks for notices about health and coach documents (`health:…`, `coach:…`, S16); without it they are never sent. The server says what it offers the same way: `features` in its hello and in `GET /api/v1/health` (`["data"]` since S16); an app syncs health only with a server that lists `data`. Another protocol number gets `{ type: "error", code: "protocol", message }` and close code 4000 — show the message, it says which side to update. Close 4001 means signed out or revoked: go back to login / pairing. On reconnect, `GET /api/v1/docs` and compare revisions to catch up on what you missed.
 
 ## Views API — for other services (Decision S14)
 

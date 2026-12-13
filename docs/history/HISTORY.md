@@ -2,13 +2,21 @@
 
 Every merge to `main` gets an entry here (AGENTS.md rule 2).
 
-## 2026-12-08 — Data safety: durable writes, history, no silent wipe
+## 2026-12-12 — The server syncs Google Health for the owner (S17)
 
-**Type:** Bug Fix (architecture)
-**PRs/Commits:** branch `fix/doc-history-wipe-guard`; KRNL0 issue theMindDeveloper/KRNL0#328, PR theMindDeveloper/KRNL0#329
-**Files changed:** src/fsutil.ts, src/store/{docs,timelog,blank}.ts, src/http/app.ts, src/cli/{main,help}.ts, tests/{dataSafety,store}.test.ts, docs/architecture/{decisions (S15), protocol}.md, docs/requirements/data-safety.md
+**Type:** Feature
+**PRs/Commits:** branch `feat/health-sync`; not merged yet
+**Files changed:** `src/health/{signin,syncer}.ts` (new), `src/config.ts`, `src/server.ts`, `src/http/app.ts`, `src/sync/hub.ts`, `src/cli/{main,help}.ts`, docs (S17, protocol, threat model, F50, AGENTS rule 7), tests (`health-sync.test.ts`, fixture `health-web/engine/health.mjs`)
 
-**Summary:** A desktop whose board was zeroed by a power cut uploaded an empty board; the server took it, kept no older version, and the phone showed an empty board. Now writes are flushed before the rename and time log appends are flushed (zeros are skipped, the next line starts fresh); every document keeps its last 50 versions, also after a delete (`GET /docs/:name/history`, `POST /docs/:name/restore` as a new revision, `krnl0 docs`); an empty board over a board with content is refused (409 `wipe`) unless the upload says `X-KRNL0-Intent: empty`; the board list is never deleted (409 `protected`). Typecheck clean; 111 tests green (12 new).
+**Summary:** Behind the new switch `healthSync` (off by default) the server reads Google Health into the owner's health documents with the KRNL0 app's own engine (`engine/health.mjs` from the web bundle), every 15 minutes and every 5 during a computer's session hint, so the data stays fresh with every computer off. The owner's app hands the Google sign-in over on purpose; it is sealed at rest, never returned or logged, in no backup or export, and dropped when Google ends it. The fetch reaches only Google's two hosts. `features` says `healthSync` while on; `krnl0 health status|run|signout`.
+
+## 2026-12-12 — Health data as plain documents; forget reaches the history and backups (S16)
+
+**Type:** Feature
+**PRs/Commits:** branch `feat/health-sync` (on top of `fix/doc-history-wipe-guard`); not merged yet
+**Files changed:** `src/store/{docs,backup}.ts`, `src/http/app.ts`, `src/cli/{main,help}.ts`, `docs/architecture/{decisions,protocol}.md`, `docs/requirements/server.md` (F49), `tests/health-docs.test.ts`
+
+**Summary:** KRNL0 now syncs the owner's health data and the study coach's log through the server as ordinary documents (KRNL0 Decision 77); the server still reads none of them. `DELETE /api/v1/docs/:name?purge=1` (the app's forget) also removes the document's history (S15) and its bodies in every backup, leaving tombstones; `krnl0 purge <doc>|<prefix>*` does it on the server. `X-KRNL0-History: latest` keeps no history for documents the app merges itself (a day of minutes written every minute would otherwise keep 50 copies). Service keys stay refused on documents. Older apps are kept out: health and coach documents are announced only to connections whose hello asks for `features: ["data"]`, and a delete of one without `purge=1` is refused (`protected`), so an app before this feature can neither see nor delete them.
 
 ## 2026-12-09 — Release 0.3.1: the website is KRNL0 0.20.0
 
@@ -17,6 +25,14 @@ Every merge to `main` gets an entry here (AGENTS.md rule 2).
 **Files changed:** web-version, package.json, package-lock.json, CHANGELOG.md, docs/releases/v0.3.1.md, docs/history/HISTORY.md
 
 **Summary:** KRNL0 0.20.0 was published; this release pins its web app (checked against KRNL0's SHA-256 when the release is built). Merging tags v0.3.1 and builds the draft; the owner's Publish ships it to updaters.
+
+## 2026-12-08 — Data safety: durable writes, history, no silent wipe
+
+**Type:** Bug Fix (architecture)
+**PRs/Commits:** branch `fix/doc-history-wipe-guard`; KRNL0 issue theMindDeveloper/KRNL0#328, PR theMindDeveloper/KRNL0#329
+**Files changed:** src/fsutil.ts, src/store/{docs,timelog,blank}.ts, src/http/app.ts, src/cli/{main,help}.ts, tests/{dataSafety,store}.test.ts, docs/architecture/{decisions (S15), protocol}.md, docs/requirements/data-safety.md
+
+**Summary:** A desktop whose board was zeroed by a power cut uploaded an empty board; the server took it, kept no older version, and the phone showed an empty board. Now writes are flushed before the rename and time log appends are flushed (zeros are skipped, the next line starts fresh); every document keeps its last 50 versions, also after a delete (`GET /docs/:name/history`, `POST /docs/:name/restore` as a new revision, `krnl0 docs`); an empty board over a board with content is refused (409 `wipe`) unless the upload says `X-KRNL0-Intent: empty`; the board list is never deleted (409 `protected`). Typecheck clean; 111 tests green (12 new).
 
 ## 2026-12-04 — 0.3.0 published
 

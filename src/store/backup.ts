@@ -159,3 +159,44 @@ export function dataSize(dir: string): number {
   }
   return total
 }
+
+/**
+ * Removes one document from every backup (Decision S16): its bodies go and
+ * its meta becomes a tombstone, so a restored backup knows it was deleted
+ * instead of bringing it back. The server still reads nothing inside it.
+ * Returns how many backups held it.
+ */
+export function purgeDocFromBackups(paths: DataPaths, name: string): number {
+  const file = name.replace(/:/g, '%3A')
+  const prefix = `${file}.`
+  let held = 0
+  for (const b of listBackups(paths)) {
+    const users = join(paths.backups, b.name, 'users')
+    if (!existsSync(users)) continue
+    for (const u of readdirSync(users, { withFileTypes: true })) {
+      if (!u.isDirectory()) continue
+      const docs = join(users, u.name, 'docs')
+      if (!existsSync(docs)) continue
+      let found = false
+      for (const f of readdirSync(docs)) {
+        if (!f.startsWith(prefix) || f.endsWith('.meta.json')) continue
+        const rest = f.slice(prefix.length)
+        if (rest === 'json' || /^r\d+\.json(\.tmp)?$/.test(rest) || rest.endsWith('.tmp')) { rmSync(join(docs, f), { force: true }); found = true }
+      }
+      const meta = join(docs, `${file}.meta.json`)
+      if (existsSync(meta)) {
+        found = true
+        let rev = 0
+        let schemaVersion: number | null = null
+        try {
+          const m = JSON.parse(readFileSync(meta, 'utf8')) as { rev?: unknown; schemaVersion?: unknown }
+          if (typeof m.rev === 'number') rev = m.rev
+          if (typeof m.schemaVersion === 'number') schemaVersion = m.schemaVersion
+        } catch { /* a broken meta becomes a plain tombstone */ }
+        writeJsonAtomic(meta, { rev, schemaVersion, updatedAt: new Date().toISOString(), size: 0, deleted: true })
+      }
+      if (found) held++
+    }
+  }
+  return held
+}

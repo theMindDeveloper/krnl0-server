@@ -1,6 +1,8 @@
 // Starts the server: config, data folder, TLS, stores, HTTP(S), WebSocket,
 // backups and the update check.
 
+import { HealthEngineLoader, HealthSyncer } from './health/syncer.js'
+import { serverFeatures } from './sync/hub.js'
 import { existsSync, readFileSync, rmSync } from 'node:fs'
 import http from 'node:http'
 import https from 'node:https'
@@ -83,6 +85,9 @@ export interface StartOptions {
   httpPort?: number | null
   bind?: string
   fetchFn?: FetchFn
+  /** Tests: the health syncer's fetch (a fake Google) and no waits between its requests. */
+  healthFetch?: typeof fetch
+  healthSleep?: (ms: number) => Promise<void>
 }
 
 export interface RunningServer {
@@ -118,7 +123,7 @@ export async function startServer(opts: StartOptions): Promise<RunningServer> {
   writeJsonAtomic(paths.format, { format: DATA_FORMAT, lastServerVersion: VERSION })
 
   const tls = await TlsManager.create(cfg, paths)
-  const hub = new SyncHub(() => ({ timeZone: cfg.timeZone }))
+  const hub = new SyncHub(() => ({ timeZone: cfg.timeZone, features: serverFeatures(cfg) }))
   const serviceKeys = new ServiceKeyStore(paths.serviceKeys)
   let watcher: ViewsWatcher | null = null
   const broadcast = (c: Change): void => { hub.broadcast(c); watcher?.onChange(c) }
@@ -138,6 +143,14 @@ export async function startServer(opts: StartOptions): Promise<RunningServer> {
   const docs = new DocStore(paths.docs, broadcast)
   const views = new ViewsService({ docs, loader: new ViewsLoader(() => cfg.webDir), timeZone: cfg.timeZone })
   if (cfg.viewsApi) watcher = new ViewsWatcher(hub, serviceKeys, views)
+  // Decision S17: the server syncs Google Health for the owner when switched on.
+  const healthSync = new HealthSyncer({
+    on: () => cfg.healthSync, timeZone: () => cfg.timeZone, docs, stateDir: paths.state,
+    loader: new HealthEngineLoader(() => cfg.webDir),
+    ...(opts.healthFetch ? { fetch: opts.healthFetch } : {}),
+    ...(opts.healthSleep ? { sleep: opts.healthSleep } : {}),
+  })
+  if (cfg.healthSync) healthSync.start()
   const swept = docs.sweep()
   if (swept > 0) log.warn('Removed document bodies left by an interrupted write', { files: swept })
   const ctx: AppContext = {
@@ -154,6 +167,7 @@ export async function startServer(opts: StartOptions): Promise<RunningServer> {
     authLimiter: new WindowLimiter(10, 15 * 60_000),
     serviceKeys,
     views,
+    healthSync,
     viewLimiter: new WindowLimiter(240, 15 * 60_000),
     updateDir: updateDir(paths.root, opts.env ?? process.env),
     install: () => ({ env: opts.env ?? process.env, inDocker: inDocker(), program: process.argv[1] ?? '', now: Date.now() }),
@@ -245,6 +259,7 @@ export async function startServer(opts: StartOptions): Promise<RunningServer> {
       tls.stop()
       updates.stop()
       watcher?.stop()
+      healthSync.stop()
       hub.close()
       const closed = new Promise<void>((resolve) => server.close(() => resolve()))
       server.closeAllConnections()
