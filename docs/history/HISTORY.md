@@ -2,6 +2,14 @@
 
 Every merge to `main` gets an entry here (AGENTS.md rule 2).
 
+## 2026-12-13 — 0.4.0 published
+
+**Type:** Release
+**PRs/Commits:** #41, #44, #45; tag `v0.4.0`
+**Files changed:** docs/history/HISTORY.md
+
+**Summary:** Published after `updater verify` (signed by release.yml@refs/tags/v0.4.0, 9 files match, image digest sha256:c08bb9d8…). `:latest` points to that digest. The website is KRNL0 0.21.0.
+
 ## 2026-12-13 — Release 0.4.0: the website is KRNL0 0.21.0, Health sync, data safety
 
 **Type:** Release
