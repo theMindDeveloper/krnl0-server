@@ -2,6 +2,14 @@
 
 Every merge to `main` gets an entry here (AGENTS.md rule 2).
 
+## 2026-12-13 — History spread over time (S15 amendment, data-safety F7)
+
+**Type:** Bug Fix
+**PRs/Commits:** branch `fix/history-spread`; not merged yet
+**Files changed:** `src/store/{docs,backup}.ts`, `src/cli/help.ts`, `docs/architecture/{decisions,protocol}.md`, `docs/requirements/data-safety.md` (F7, NF2), `tests/historyRetention.test.ts` (new), `tests/dataSafety.test.ts`
+
+**Summary:** On the owner's 0.4.0 server the desktop pushed a board version about every second while windows moved, so the last 50 versions covered under a minute and nothing from this morning or yesterday was left to restore. History is now thinned by age each time a version is written: every recent version (newest 50 of the last 10 minutes), then one per minute, 10 minutes, hour and day back to 30 days; the newest 10 always; versions covered by a refused wipe, a reset or a restore are held for 30 days. Hard limits of 400 versions and 256 MB per document (densest versions go first, the newest never). Times live in a small `<doc>%history.json` index beside the bodies, so backup restores do not confuse them; purge removes it. `X-KRNL0-History: latest` is unchanged. Typecheck clean; 134 tests green (11 new: a month of 1-second bursts on a fake clock, limits, pins, restore after delete).
+
 ## 2026-12-13 — 0.4.0 published
 
 **Type:** Release

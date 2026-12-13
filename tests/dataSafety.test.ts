@@ -60,8 +60,9 @@ describe('the wipe guard', () => {
 })
 
 describe('history and restore', () => {
-  it(`keeps the last ${HISTORY_KEEP} versions, newest first`, async () => {
-    const docs = new DocStore(tempDir())
+  it(`a burst keeps its newest ${HISTORY_KEEP} versions, newest first (spread over time: historyRetention.test.ts)`, async () => {
+    const at = new Date('2026-12-13T07:19:00Z')
+    const docs = new DocStore(tempDir(), () => {}, () => at)
     for (let i = 0; i < HISTORY_KEEP + 10; i++) await docs.put('board:b1', i, withPlans(`v${i + 1}`))
     const h = docs.history('board:b1')
     expect(h).toHaveLength(HISTORY_KEEP)

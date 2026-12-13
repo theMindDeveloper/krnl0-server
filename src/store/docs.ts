@@ -9,9 +9,15 @@
 // the two leaves the old meta pointing at the old body — never a new body under
 // an old revision.
 //
-// History (Decision S15): the last HISTORY_KEEP bodies of each document stay
+// History (Decision S15): earlier bodies of each document stay
 // (`<file>.r<rev>.json` with rev <= meta.rev), also after a delete, so one bad
-// upload can be undone: `restore` writes an old body as a new revision.
+// upload can be undone: `restore` writes an old body as a new revision. They
+// are thinned over time (S15 amendment, `keptRevisions`): every recent one,
+// then one per slot (minute, 10 minutes, hour, day) back to 30 days.
+//
+//   <docs>/<file>%history.json  when each body was written, its size, and
+//                               whether it is held ("pinned"). '%' is never
+//                               in a document's own file name.
 //
 // A deleted document keeps its meta as a tombstone, so a client that was
 // offline learns about the delete instead of bringing the document back.
@@ -22,8 +28,120 @@ import { z } from 'zod'
 import { ensureDir, KeyedLock, writeFileAtomic, writeJsonAtomic } from '../fsutil.js'
 import { boardSummary, isBlankBoard } from './blank.js'
 
-/** Bodies kept per document (Decision S15). */
-export const HISTORY_KEEP = 50
+const MIN = 60_000
+const HOUR = 60 * MIN
+const DAY = 24 * HOUR
+
+/**
+ * Which earlier versions of a document stay (Decision S15 as amended
+ * 2026-12-13, data-safety F7). A desktop pushes a version about every second
+ * while the owner moves things, so "the last 50" covered under a minute.
+ */
+export const HISTORY_POLICY = {
+  /** The newest this many versions of the last `recentMs` all stay. */
+  recentMax: 50,
+  recentMs: 10 * MIN,
+  /** The newest this many versions stay whatever their age (a document left alone for weeks). */
+  floor: 10,
+  /**
+   * Then the newest version of each slot, by age. Slots are aligned to the
+   * clock (UTC days) and nest (a minute in 10 minutes in an hour in a day), so
+   * the version that survives a slot is also the one the next, wider slot keeps.
+   */
+  tiers: [
+    { within: 10 * MIN, every: MIN },
+    { within: DAY, every: 10 * MIN },
+    { within: 7 * DAY, every: HOUR },
+    { within: 30 * DAY, every: DAY },
+  ],
+  /** A version held because a wipe was refused or the document was restored or reset over it. */
+  pinFor: 30 * DAY,
+  pinsMax: 10,
+  /** Hard limits per document; only the newest version is above them. */
+  maxVersions: 400,
+  maxBytes: 256 * 1024 * 1024,
+} as const
+
+export type HistoryPolicy = typeof HISTORY_POLICY
+
+/** Most versions an upload may ask to keep with `historyKeep` (S16), and the size of a burst kept whole. */
+export const HISTORY_KEEP = HISTORY_POLICY.recentMax
+
+/** One stored version, as the thinning sees it. */
+export interface HistoryEntry {
+  rev: number
+  /** When it was written (ms since 1970). */
+  at: number
+  size: number
+  /** When it was pinned (ms), if it was. */
+  pinnedAt?: number
+}
+
+/**
+ * Decision S15 (amended): the revisions to keep out of `entries`, judged at
+ * `now`. Pure, so a month of edits can be checked without a disk.
+ *
+ * Order of rules: the newest always stays; then the hard limits win over
+ * everything else; within them, pins, the floor, the recent burst and one
+ * version per slot stay. When over a limit, the version whose loss leaves the
+ * smallest gap in time goes first (dense bursts before the lone version of a
+ * week ago), pinned ones last.
+ */
+export function keptRevisions(entries: readonly HistoryEntry[], now: number, p: HistoryPolicy = HISTORY_POLICY): Set<number> {
+  const all = [...entries].sort((a, b) => b.rev - a.rev)
+  const keep = new Set<number>()
+  const first = all[0]
+  if (!first) return keep
+  keep.add(first.rev)
+  for (const e of all.slice(0, p.floor)) keep.add(e.rev)
+  let recent = 0
+  for (const e of all) {
+    if (recent >= p.recentMax) break
+    if (now - e.at < p.recentMs) { keep.add(e.rev); recent++ }
+  }
+  const pins = all
+    .filter((e) => e.pinnedAt !== undefined && now - e.pinnedAt < p.pinFor)
+    .sort((a, b) => (b.pinnedAt ?? 0) - (a.pinnedAt ?? 0))
+    .slice(0, p.pinsMax)
+  const pinned = new Set(pins.map((e) => e.rev))
+  for (const r of pinned) keep.add(r)
+  const slots = new Set<string>()
+  for (const e of all) {
+    // Newest first, so the first version seen in a slot is that slot's newest.
+    const age = Math.max(0, now - e.at)
+    const tier = p.tiers.findIndex((t) => age < t.within)
+    const t = p.tiers[tier]
+    if (!t) continue
+    const slot = `${tier}:${Math.floor(e.at / t.every)}`
+    if (!slots.has(slot)) { slots.add(slot); keep.add(e.rev) }
+  }
+
+  const kept = all.filter((e) => keep.has(e.rev)) // newest first
+  let bytes = kept.reduce((n, e) => n + e.size, 0)
+  while (kept.length > 1 && (kept.length > p.maxVersions || bytes > p.maxBytes)) {
+    let best = -1
+    let bestPin = 0
+    let bestGap = 0
+    for (let i = 1; i < kept.length; i++) {
+      const newer = kept[i - 1]
+      const older = kept[i + 1]
+      if (!newer) continue
+      const gap = older ? newer.at - older.at : Number.POSITIVE_INFINITY
+      const pin = pinned.has(kept[i]?.rev ?? -1) ? 1 : 0
+      if (best === -1 || pin < bestPin || (pin === bestPin && gap < bestGap)) { best = i; bestPin = pin; bestGap = gap }
+    }
+    const [gone] = kept.splice(best, 1)
+    if (!gone) break
+    bytes -= gone.size
+    keep.delete(gone.rev)
+  }
+  return keep
+}
+
+const indexSchema = z.object({
+  revs: z.record(z.string(), z.object({ at: z.number(), size: z.number(), pinnedAt: z.number().optional() })),
+})
+type HistoryIndex = z.infer<typeof indexSchema>['revs']
 
 export const DOC_NAME = /^[A-Za-z0-9][A-Za-z0-9:._-]{0,127}$/
 
@@ -56,7 +174,9 @@ export type PutResult =
   | { ok: false; reason: 'wipe'; rev: number; body: unknown }
 
 /** How an upload describes itself (the `X-KRNL0-Intent` header). */
-export interface PutOptions { intent?: string | null   /** Decision S16: bodies to keep, the current one included (`X-KRNL0-History: latest` = 1). Default HISTORY_KEEP. */
+export interface PutOptions {
+  intent?: string | null
+  /** Decision S16: keep only the newest this many bodies, the current one included (`X-KRNL0-History: latest` = 1), instead of S15's spread. */
   historyKeep?: number
 }
 
@@ -96,6 +216,44 @@ export class DocStore {
   /** Before revision-named bodies (not released, kept for safety). */
   private legacyBodyPath(name: string): string { return join(this.dir, `${fileOf(name)}.json`) }
   private metaPath(name: string): string { return join(this.dir, `${fileOf(name)}.meta.json`) }
+  private indexPath(name: string): string { return join(this.dir, `${fileOf(name)}%history.json`) }
+
+  /** The history index; empty when missing or damaged (times then come from the files). */
+  private readIndex(name: string): HistoryIndex {
+    try {
+      const p = this.indexPath(name)
+      return existsSync(p) ? indexSchema.parse(JSON.parse(readFileSync(p, 'utf8'))).revs : {}
+    } catch { return {} }
+  }
+
+  private writeIndex(name: string, revs: HistoryIndex): void {
+    try { writeJsonAtomic(this.indexPath(name), { revs }) } catch { /* best effort: times fall back to the files */ }
+  }
+
+  /** Time and size of a body: from the index, else from the file. Null when the body is gone. */
+  private entryOf(name: string, rev: number, index: HistoryIndex): HistoryEntry | null {
+    const known = index[String(rev)]
+    if (known) return { rev, at: known.at, size: known.size, ...(known.pinnedAt !== undefined ? { pinnedAt: known.pinnedAt } : {}) }
+    try {
+      const st = statSync(this.bodyPath(name, rev))
+      return { rev, at: st.mtimeMs, size: st.size }
+    } catch { return null }
+  }
+
+  /**
+   * Hold revision `rev` (S15 amendment): a refused wipe, a reset or a restore
+   * puts something over it. Once an hour at most, so a device retrying a
+   * refused wipe does not write on every try.
+   */
+  private pin(name: string, rev: number): void {
+    const index = this.readIndex(name)
+    const e = this.entryOf(name, rev, index)
+    if (!e) return
+    const now = this.now().getTime()
+    if (e.pinnedAt !== undefined && now - e.pinnedAt < HOUR) return
+    index[String(rev)] = { at: e.at, size: e.size, pinnedAt: now }
+    this.writeIndex(name, index)
+  }
 
   meta(name: string): DocMeta | null {
     const p = this.metaPath(name)
@@ -160,19 +318,27 @@ export class DocStore {
       // (a damaged file read as a new board). Only a device that says so may.
       if (name.startsWith('board:') && opts.intent !== 'empty' && meta && !meta.deleted && isBlankBoard(body)) {
         const cur = this.current(name)
-        if (cur.body !== null && !isBlankBoard(cur.body)) return { ok: false, reason: 'wipe', rev: cur.rev, body: cur.body } satisfies PutResult
+        if (cur.body !== null && !isBlankBoard(cur.body)) {
+          this.pin(name, cur.rev)
+          return { ok: false, reason: 'wipe', rev: cur.rev, body: cur.body } satisfies PutResult
+        }
       }
+      if (opts.intent === 'empty' && meta && !meta.deleted) this.pin(name, rev)
       const next = rev + 1
-      this.writeRevision(name, next, text, incomingSv, Math.max(1, Math.min(HISTORY_KEEP, opts.historyKeep ?? HISTORY_KEEP)))
+      const keep = opts.historyKeep === undefined ? undefined : Math.max(1, Math.min(HISTORY_KEEP, opts.historyKeep))
+      this.writeRevision(name, next, text, incomingSv, keep)
       this.onChange({ kind: 'doc', name, rev: next, deleted: false, by })
       return { ok: true, rev: next } satisfies PutResult
     })
   }
 
-  private writeRevision(name: string, next: number, text: string, schemaVersion: number | null, keep = HISTORY_KEEP): void {
+  /** `keep`: only the newest this many bodies (S16); otherwise S15's spread. */
+  private writeRevision(name: string, next: number, text: string, schemaVersion: number | null, keep?: number): void {
+    const now = this.now()
+    const size = Buffer.byteLength(text)
     writeFileAtomic(this.bodyPath(name, next), text)
-    writeJsonAtomic(this.metaPath(name), { rev: next, schemaVersion, updatedAt: this.now().toISOString(), size: Buffer.byteLength(text) } satisfies DocMeta)
-    this.pruneHistory(name, next, keep)
+    writeJsonAtomic(this.metaPath(name), { rev: next, schemaVersion, updatedAt: now.toISOString(), size } satisfies DocMeta)
+    this.pruneHistory(name, next, { at: now.getTime(), size }, keep)
   }
 
   /** Decision S15: the stored revisions of a document, newest first. */
@@ -181,6 +347,7 @@ export class DocStore {
     const meta = this.meta(name)
     if (!meta) return []
     const out: Revision[] = []
+    const index = this.readIndex(name)
     if (meta.deleted) out.push({ rev: meta.rev, updatedAt: meta.updatedAt, size: 0, deleted: true, summary: null })
     for (const rev of this.bodyRevs(name).sort((a, b) => b - a)) {
       if (rev > meta.rev) continue
@@ -191,7 +358,8 @@ export class DocStore {
       try {
         const st = statSync(p)
         size = st.size
-        if (rev !== meta.rev || meta.deleted) updatedAt = st.mtime.toISOString()
+        const at = index[String(rev)]?.at
+        if (rev !== meta.rev || meta.deleted) updatedAt = new Date(at ?? st.mtimeMs).toISOString()
         summary = name.startsWith('board:') ? boardSummary(JSON.parse(readFileSync(p, 'utf8'))) : null
       } catch { continue }
       out.push({ rev, updatedAt, size, deleted: false, summary })
@@ -215,6 +383,9 @@ export class DocStore {
         const v = (JSON.parse(text) as Record<string, unknown>).schemaVersion
         sv = typeof v === 'number' && Number.isFinite(v) ? v : null
       } catch { return { ok: false, reason: 'missing' } satisfies RestoreResult }
+      // The version being covered stays (S15 amendment), so a restore can be undone.
+      const covered = meta.deleted ? Math.max(0, ...this.bodyRevs(name).filter((r) => r <= meta.rev)) : meta.rev
+      if (covered > 0) this.pin(name, covered)
       const next = meta.rev + 1
       this.writeRevision(name, next, text, sv)
       this.onChange({ kind: 'doc', name, rev: next, deleted: false, by })
@@ -254,6 +425,7 @@ export class DocStore {
       let n = 0
       for (const r of this.bodyRevs(name)) { rmSync(this.bodyPath(name, r), { force: true }); n++ }
       rmSync(this.legacyBodyPath(name), { force: true })
+      rmSync(this.indexPath(name), { force: true })
       return n
     })
   }
@@ -272,10 +444,26 @@ export class DocStore {
     return revs
   }
 
-  /** Keeps the newest HISTORY_KEEP bodies up to `current` (best effort); drops the pre-revision body. */
-  private pruneHistory(name: string, current: number, keep = HISTORY_KEEP): void {
-    const old = this.bodyRevs(name).filter((r) => r <= current).sort((a, b) => b - a).slice(keep)
-    for (const r of old) rmSync(this.bodyPath(name, r), { force: true })
+  /**
+   * Records the new body `current` and thins the bodies up to it (best
+   * effort): S15's spread (`keptRevisions`), or only the newest `keep` (S16).
+   * Drops the pre-revision body. Runs on every write; no timers.
+   */
+  private pruneHistory(name: string, current: number, added: { at: number; size: number }, keep?: number): void {
+    const index = this.readIndex(name)
+    index[String(current)] = { ...added }
+    const entries = this.bodyRevs(name)
+      .filter((r) => r <= current)
+      .flatMap((r) => { const e = this.entryOf(name, r, index); return e ? [e] : [] })
+    const kept = keep === undefined
+      ? keptRevisions(entries, added.at)
+      : new Set(entries.map((e) => e.rev).sort((a, b) => b - a).slice(0, keep))
+    const next: HistoryIndex = {}
+    for (const e of entries) {
+      if (kept.has(e.rev)) next[String(e.rev)] = { at: e.at, size: e.size, ...(e.pinnedAt !== undefined ? { pinnedAt: e.pinnedAt } : {}) }
+      else rmSync(this.bodyPath(name, e.rev), { force: true })
+    }
+    this.writeIndex(name, next)
     rmSync(this.legacyBodyPath(name), { force: true })
   }
 

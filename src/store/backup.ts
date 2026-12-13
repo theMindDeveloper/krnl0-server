@@ -183,6 +183,8 @@ export function purgeDocFromBackups(paths: DataPaths, name: string): number {
         const rest = f.slice(prefix.length)
         if (rest === 'json' || /^r\d+\.json(\.tmp)?$/.test(rest) || rest.endsWith('.tmp')) { rmSync(join(docs, f), { force: true }); found = true }
       }
+      const index = join(docs, `${file}%history.json`) // S15 history index: times and sizes only
+      if (existsSync(index)) { rmSync(index, { force: true }); found = true }
       const meta = join(docs, `${file}.meta.json`)
       if (existsSync(meta)) {
         found = true
