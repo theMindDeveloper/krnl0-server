@@ -10,6 +10,14 @@ Every merge to `main` gets an entry here (AGENTS.md rule 2).
 
 **Summary:** A desktop whose board was zeroed by a power cut uploaded an empty board; the server took it, kept no older version, and the phone showed an empty board. Now writes are flushed before the rename and time log appends are flushed (zeros are skipped, the next line starts fresh); every document keeps its last 50 versions, also after a delete (`GET /docs/:name/history`, `POST /docs/:name/restore` as a new revision, `krnl0 docs`); an empty board over a board with content is refused (409 `wipe`) unless the upload says `X-KRNL0-Intent: empty`; the board list is never deleted (409 `protected`). Typecheck clean; 111 tests green (12 new).
 
+## 2026-12-09 — Release 0.3.1: the website is KRNL0 0.20.0
+
+**Type:** Release
+**PRs/Commits:** follow-krnl0 release PR
+**Files changed:** web-version, package.json, package-lock.json, CHANGELOG.md, docs/releases/v0.3.1.md, docs/history/HISTORY.md
+
+**Summary:** KRNL0 0.20.0 was published; this release pins its web app (checked against KRNL0's SHA-256 when the release is built). Merging tags v0.3.1 and builds the draft; the owner's Publish ships it to updaters.
+
 ## 2026-12-04 — 0.3.0 published
 
 **Type:** Release (published)
@@ -265,3 +273,12 @@ Every merge to `main` gets an entry here (AGENTS.md rule 2).
 **Files changed:** everything (new repository)
 
 **Summary:** KRNL0's self-hosted server as its own repository (owner's decision; Decision S1 keeps it from drifting: the server stores documents with revisions and never reads boards). Built: config with Website/App sync switches, data folder, Argon2id login with setup code, TOTP, rate limits and back-off, cookie sessions with CSRF and Origin checks, device tokens, TLS in self-signed/files/proxy modes with CA fingerprint, documents with conflict and schema-downgrade answers, time log, assets with inert serving and ranges, WebSocket change notices with protocol handshake, backups/restore/export, update check, the `krnl0` CLI (plain text until the design is picked), Docker image and Compose file with a Caddy profile, `install.sh` + hardened systemd unit, CI and signed draft releases. Terminal and AI are not on the server (Decision S2). Web pages, the coloured terminal setup and the phone view wait for design drafts (Decision S8).
+
+## [2026-12-09] — v0.3.2: minimatch advisory, website KRNL0 0.20.0
+
+**Type:** Release
+**PRs/Commits:** `fix/audit-minimatch`
+**Files changed:** `package.json`, `package-lock.json`, `CHANGELOG.md`, `docs/releases/v0.3.2.md`, `docs/history/HISTORY.md`
+
+**Summary:**
+- v0.3.1's release build stopped at `npm audit --omit=dev --audit-level=low`: minimatch 11.0.6–11.0.9 (GHSA-3924-r96c-gp9w, low). `npm audit fix` updated the lockfile; 0.3.1 was tagged but never released, so the fix ships as 0.3.2 with the same website (KRNL0 0.20.0).
