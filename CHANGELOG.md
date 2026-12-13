@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.0 — 2026-12-13
+
+- The website is KRNL0 0.21.0.
+- Health data and the coach's log sync through the server, local first; forget reaches the server, its backups and every device (S16).
+- The server can sync Google Health for the owner, off by default (`healthSync`, S17).
+- Durable writes, 50 versions per document with restore, and no silent wipe of a board (S15).
+
 ## 0.3.2 — 2026-12-09
 
 - The website is KRNL0 0.20.0.
