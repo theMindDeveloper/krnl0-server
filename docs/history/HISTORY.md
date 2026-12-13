@@ -330,3 +330,10 @@ Every merge to `main` gets an entry here (AGENTS.md rule 2).
 
 **Summary:**
 - v0.3.1's release build stopped at `npm audit --omit=dev --audit-level=low`: minimatch 11.0.6–11.0.9 (GHSA-3924-r96c-gp9w, low). `npm audit fix` updated the lockfile; 0.3.1 was tagged but never released, so the fix ships as 0.3.2 with the same website (KRNL0 0.20.0).
+
+## 2026-12-13 — 0.4.1 published
+
+**Type:** Release
+**PRs/Commits:** #47 (board history spread over time), #48 (release 0.4.1, website KRNL0 0.21.1)
+**Files changed:** docs/history/HISTORY.md
+**Summary:** Draft verified (`updater verify`: signed by release.yml@refs/tags/v0.4.1, 9 files match), published; `:latest` is the signed image `sha256:9bcc6603…`. Board history now keeps a month of versions spread over time.
