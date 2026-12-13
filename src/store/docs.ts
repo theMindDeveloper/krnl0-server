@@ -75,7 +75,11 @@ export interface HistoryEntry {
   size: number
   /** When it was pinned (ms), if it was. */
   pinnedAt?: number
+  /** A board's windows and items, for the history list (not used to thin). */
+  summary?: Summary | null
 }
+
+type Summary = { nodes: number; items: number }
 
 /**
  * Decision S15 (amended): the revisions to keep out of `entries`, judged at
@@ -139,9 +143,22 @@ export function keptRevisions(entries: readonly HistoryEntry[], now: number, p: 
 }
 
 const indexSchema = z.object({
-  revs: z.record(z.string(), z.object({ at: z.number(), size: z.number(), pinnedAt: z.number().optional() })),
+  revs: z.record(z.string(), z.object({
+    at: z.number(),
+    size: z.number(),
+    pinnedAt: z.number().optional(),
+    summary: z.object({ nodes: z.number(), items: z.number() }).nullable().optional(),
+  })),
 })
 type HistoryIndex = z.infer<typeof indexSchema>['revs']
+type IndexEntry = HistoryIndex[string]
+
+const toIndex = (e: HistoryEntry): IndexEntry => ({
+  at: e.at,
+  size: e.size,
+  ...(e.pinnedAt !== undefined ? { pinnedAt: e.pinnedAt } : {}),
+  ...(e.summary !== undefined ? { summary: e.summary } : {}),
+})
 
 export const DOC_NAME = /^[A-Za-z0-9][A-Za-z0-9:._-]{0,127}$/
 
@@ -233,7 +250,7 @@ export class DocStore {
   /** Time and size of a body: from the index, else from the file. Null when the body is gone. */
   private entryOf(name: string, rev: number, index: HistoryIndex): HistoryEntry | null {
     const known = index[String(rev)]
-    if (known) return { rev, at: known.at, size: known.size, ...(known.pinnedAt !== undefined ? { pinnedAt: known.pinnedAt } : {}) }
+    if (known) return { rev, ...known }
     try {
       const st = statSync(this.bodyPath(name, rev))
       return { rev, at: st.mtimeMs, size: st.size }
@@ -251,7 +268,7 @@ export class DocStore {
     if (!e) return
     const now = this.now().getTime()
     if (e.pinnedAt !== undefined && now - e.pinnedAt < HOUR) return
-    index[String(rev)] = { at: e.at, size: e.size, pinnedAt: now }
+    index[String(rev)] = toIndex({ ...e, pinnedAt: now })
     this.writeIndex(name, index)
   }
 
@@ -326,19 +343,19 @@ export class DocStore {
       if (opts.intent === 'empty' && meta && !meta.deleted) this.pin(name, rev)
       const next = rev + 1
       const keep = opts.historyKeep === undefined ? undefined : Math.max(1, Math.min(HISTORY_KEEP, opts.historyKeep))
-      this.writeRevision(name, next, text, incomingSv, keep)
+      this.writeRevision(name, next, text, incomingSv, keep, name.startsWith('board:') ? boardSummary(body) : null)
       this.onChange({ kind: 'doc', name, rev: next, deleted: false, by })
       return { ok: true, rev: next } satisfies PutResult
     })
   }
 
   /** `keep`: only the newest this many bodies (S16); otherwise S15's spread. */
-  private writeRevision(name: string, next: number, text: string, schemaVersion: number | null, keep?: number): void {
+  private writeRevision(name: string, next: number, text: string, schemaVersion: number | null, keep: number | undefined, summary: Summary | null): void {
     const now = this.now()
     const size = Buffer.byteLength(text)
     writeFileAtomic(this.bodyPath(name, next), text)
     writeJsonAtomic(this.metaPath(name), { rev: next, schemaVersion, updatedAt: now.toISOString(), size } satisfies DocMeta)
-    this.pruneHistory(name, next, { at: now.getTime(), size }, keep)
+    this.pruneHistory(name, next, { at: now.getTime(), size, summary }, keep)
   }
 
   /** Decision S15: the stored revisions of a document, newest first. */
@@ -358,9 +375,11 @@ export class DocStore {
       try {
         const st = statSync(p)
         size = st.size
-        const at = index[String(rev)]?.at
-        if (rev !== meta.rev || meta.deleted) updatedAt = new Date(at ?? st.mtimeMs).toISOString()
-        summary = name.startsWith('board:') ? boardSummary(JSON.parse(readFileSync(p, 'utf8'))) : null
+        const known = index[String(rev)]
+        if (rev !== meta.rev || meta.deleted) updatedAt = new Date(known?.at ?? st.mtimeMs).toISOString()
+        // The index holds the summary, so a long history is not read body by body.
+        if (known?.summary !== undefined) summary = known.summary
+        else summary = name.startsWith('board:') ? boardSummary(JSON.parse(readFileSync(p, 'utf8'))) : null
       } catch { continue }
       out.push({ rev, updatedAt, size, deleted: false, summary })
     }
@@ -379,15 +398,17 @@ export class DocStore {
       if (!meta || rev > meta.rev || !existsSync(p)) return { ok: false, reason: 'missing' } satisfies RestoreResult
       const text = readFileSync(p, 'utf8')
       let sv: number | null = null
+      let parsed: unknown
       try {
-        const v = (JSON.parse(text) as Record<string, unknown>).schemaVersion
+        parsed = JSON.parse(text)
+        const v = (parsed as Record<string, unknown>).schemaVersion
         sv = typeof v === 'number' && Number.isFinite(v) ? v : null
       } catch { return { ok: false, reason: 'missing' } satisfies RestoreResult }
       // The version being covered stays (S15 amendment), so a restore can be undone.
       const covered = meta.deleted ? Math.max(0, ...this.bodyRevs(name).filter((r) => r <= meta.rev)) : meta.rev
       if (covered > 0) this.pin(name, covered)
       const next = meta.rev + 1
-      this.writeRevision(name, next, text, sv)
+      this.writeRevision(name, next, text, sv, undefined, name.startsWith('board:') ? boardSummary(parsed) : null)
       this.onChange({ kind: 'doc', name, rev: next, deleted: false, by })
       return { ok: true, rev: next } satisfies RestoreResult
     })
@@ -446,24 +467,27 @@ export class DocStore {
 
   /**
    * Records the new body `current` and thins the bodies up to it (best
-   * effort): S15's spread (`keptRevisions`), or only the newest `keep` (S16).
+   * effort): S15's spread (`keptRevisions`), or only the newest `keep` (S16,
+   * no index: those documents are written every minute and never restored).
    * Drops the pre-revision body. Runs on every write; no timers.
    */
-  private pruneHistory(name: string, current: number, added: { at: number; size: number }, keep?: number): void {
-    const index = this.readIndex(name)
-    index[String(current)] = { ...added }
-    const entries = this.bodyRevs(name)
-      .filter((r) => r <= current)
-      .flatMap((r) => { const e = this.entryOf(name, r, index); return e ? [e] : [] })
-    const kept = keep === undefined
-      ? keptRevisions(entries, added.at)
-      : new Set(entries.map((e) => e.rev).sort((a, b) => b - a).slice(0, keep))
-    const next: HistoryIndex = {}
-    for (const e of entries) {
-      if (kept.has(e.rev)) next[String(e.rev)] = { at: e.at, size: e.size, ...(e.pinnedAt !== undefined ? { pinnedAt: e.pinnedAt } : {}) }
-      else rmSync(this.bodyPath(name, e.rev), { force: true })
+  private pruneHistory(name: string, current: number, added: Omit<HistoryEntry, 'rev'>, keep?: number): void {
+    const revs = this.bodyRevs(name).filter((r) => r <= current)
+    if (keep !== undefined) {
+      for (const r of revs.sort((a, b) => b - a).slice(keep)) rmSync(this.bodyPath(name, r), { force: true })
+      rmSync(this.indexPath(name), { force: true })
+    } else {
+      const index = this.readIndex(name)
+      index[String(current)] = toIndex({ rev: current, ...added })
+      const entries = revs.flatMap((r) => { const e = this.entryOf(name, r, index); return e ? [e] : [] })
+      const kept = keptRevisions(entries, added.at)
+      const next: HistoryIndex = {}
+      for (const e of entries) {
+        if (kept.has(e.rev)) next[String(e.rev)] = toIndex(e)
+        else rmSync(this.bodyPath(name, e.rev), { force: true })
+      }
+      this.writeIndex(name, next)
     }
-    this.writeIndex(name, next)
     rmSync(this.legacyBodyPath(name), { force: true })
   }
 

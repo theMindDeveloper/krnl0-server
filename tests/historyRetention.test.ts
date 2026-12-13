@@ -149,7 +149,7 @@ describe('DocStore with a clock', () => {
     for (let i = 0; i < 120; i++) { await docs.put('board:b1', rev, board(++rev)); tick(SEC) }
     const h = docs.history('board:b1')
     expect(h.map((r) => r.rev)).toContain(morning)
-    expect(h.find((r) => r.rev === morning)?.updatedAt).toBe(new Date(T0 + 7 * HOUR + 119 * SEC).toISOString())
+    expect(h.find((r) => r.rev === morning)).toMatchObject({ updatedAt: new Date(T0 + 7 * HOUR + 119 * SEC).toISOString(), summary: { nodes: 1, items: 1 } })
     expect(h.length).toBeLessThan(80)
 
     await docs.delete('board:b1', rev)
@@ -195,9 +195,12 @@ describe('DocStore with a clock', () => {
     expect(readdirSync(dir)).toEqual(['board%3Ab1.meta.json'])
   })
 
-  it('X-KRNL0-History: latest still keeps only the newest body (S16)', async () => {
-    const { docs, tick } = clocked()
-    for (let i = 0; i < 5; i++) { await docs.put('health:day:2026-11-01', i, { schemaVersion: 1, i }, null, { historyKeep: 1 }); tick(HOUR) }
+  it('X-KRNL0-History: latest still keeps only the newest body, with no index (S16)', async () => {
+    const { dir, docs, tick } = clocked()
+    await docs.put('health:day:2026-11-01', 0, { schemaVersion: 1, i: 0 })
+    tick(HOUR)
+    for (let i = 1; i < 5; i++) { await docs.put('health:day:2026-11-01', i, { schemaVersion: 1, i }, null, { historyKeep: 1 }); tick(HOUR) }
     expect(docs.history('health:day:2026-11-01').map((r) => r.rev)).toEqual([5])
+    expect(readdirSync(dir).sort()).toEqual(['health%3Aday%3A2026-11-01.meta.json', 'health%3Aday%3A2026-11-01.r5.json'])
   })
 })

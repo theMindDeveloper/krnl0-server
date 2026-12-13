@@ -25,11 +25,13 @@ describe('purge from backups (S16)', () => {
     const b1 = makeBackup(paths, 'one', new Date('2026-12-10T00:00:00Z'))
     await store.put('health:day:2026-12-10', 1, { v: 1, hr: [71] })
     const b2 = makeBackup(paths, 'two', new Date('2026-12-11T00:00:00Z'))
+    expect(docFiles(join(paths.backups, b1.name, 'users', 'owner', 'docs'))).toContain('health%3Aday%3A2026-12-10%history.json')
     expect(purgeDocFromBackups(paths, 'health:day:2026-12-10')).toBe(2)
     for (const b of [b1, b2]) {
       const docs = join(paths.backups, b.name, 'users', 'owner', 'docs')
       const files = docFiles(docs)
       expect(files.filter((f) => f.startsWith('health%3Aday%3A2026-12-10.') && !f.endsWith('.meta.json'))).toEqual([])
+      expect(files).not.toContain('health%3Aday%3A2026-12-10%history.json') // S15's history index goes too
       const meta = JSON.parse(readFileSync(join(docs, 'health%3Aday%3A2026-12-10.meta.json'), 'utf8')) as { deleted?: boolean }
       expect(meta.deleted).toBe(true)
       // Other documents are untouched.
