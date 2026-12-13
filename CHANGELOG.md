@@ -3,6 +3,7 @@
 ## 0.4.1 — 2026-12-13
 
 - The website is KRNL0 0.21.1.
+- Board history is spread over time instead of the last 50 versions: everything from the last 10 minutes, then per minute, per 10 minutes for a day, hourly for a week, daily for 30 days; wipe guards held 30 days; capped at 400 versions and 256 MB per document (S15).
 
 ## 0.4.0 — 2026-12-13
 
