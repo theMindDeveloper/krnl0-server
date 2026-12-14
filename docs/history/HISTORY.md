@@ -2,6 +2,14 @@
 
 Every merge to `main` gets an entry here (AGENTS.md rule 2).
 
+## 2026-12-14 — Release 0.4.3: the website is KRNL0 0.21.3
+
+**Type:** Release
+**PRs/Commits:** follow-krnl0 release PR
+**Files changed:** web-version, package.json, package-lock.json, CHANGELOG.md, docs/releases/v0.4.3.md, docs/history/HISTORY.md
+
+**Summary:** KRNL0 0.21.3 was published; this release pins its web app (checked against KRNL0's SHA-256 when the release is built). Merging tags v0.4.3 and builds the draft; the owner's Publish ships it to updaters.
+
 ## 2026-12-14 — 0.4.2 published
 
 **Type:** Chore
