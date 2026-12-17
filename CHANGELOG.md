@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.5 — 2026-12-17
+
+- The website is KRNL0 0.22.1.
+
 ## 0.4.4 — 2026-12-17
 
 - The website is KRNL0 0.22.0.
