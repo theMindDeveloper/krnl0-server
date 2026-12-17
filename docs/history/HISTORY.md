@@ -2,6 +2,14 @@
 
 Every merge to `main` gets an entry here (AGENTS.md rule 2).
 
+## 2026-12-17 — 0.4.4 published
+
+**Type:** Release
+**PRs/Commits:** PR #53, tag v0.4.4
+**Files changed:** docs/history/HISTORY.md
+
+**Summary:** Server 0.4.4 is published with the website of KRNL0 0.22.0. The draft was verified with `krnl0 updater verify`; `:latest` is the signed image.
+
 ## 2026-12-17 — Release 0.4.4: the website is KRNL0 0.22.0
 
 **Type:** Release
